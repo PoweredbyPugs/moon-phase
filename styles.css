@@ -390,3 +390,252 @@
   font-weight: 700;
 }
 .moon-custom-cmd-step { margin: 4px 0; }
+
+/* Ask the I Ching Oracle modal */
+.moon-ask-oracle-modal {
+  max-width: 720px;
+}
+.moon-ask-question-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.moon-ask-question-wrap label {
+  font-weight: 500;
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+.moon-ask-question {
+  width: 100%;
+  padding: 8px;
+  font: inherit;
+  resize: vertical;
+  min-height: 60px;
+}
+.moon-ask-controls {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.moon-ask-body { min-height: 120px; }
+.moon-ask-cast {
+  padding: 10px 0 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  margin-bottom: 14px;
+}
+.moon-ask-cast h3,
+.moon-ask-interp h3 {
+  margin: 0 0 8px;
+  font-size: 1em;
+  color: var(--text-muted);
+}
+.moon-ask-judgment {
+  margin: 4px 0 8px;
+  color: var(--text-muted);
+}
+.moon-ask-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+  font-family: var(--font-monospace);
+  font-size: 1.3em;
+  line-height: 1;
+}
+.moon-ask-line { color: var(--text-normal); }
+.moon-ask-line-changing { color: var(--text-accent); font-weight: 600; }
+.moon-ask-changing {
+  color: var(--text-accent);
+  font-size: 0.85em;
+  margin: 4px 0;
+}
+.moon-ask-interp { padding-top: 4px; }
+.moon-ask-md {
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+.moon-ask-error {
+  color: var(--text-error);
+  font-style: italic;
+}
+.moon-ask-footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+/* ── Sky sidebar ─────────────────────────────────────────────────────────── */
+
+.moon-sky {
+    padding: var(--size-4-3) var(--size-4-3) var(--size-4-8);
+    font-size: var(--font-ui-small);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.moon-sky-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--size-4-2);
+    margin-bottom: var(--size-4-3);
+}
+.moon-sky-title {
+    font-size: var(--font-ui-medium);
+    font-weight: var(--font-semibold);
+    color: var(--text-normal);
+}
+.moon-sky-updated,
+.moon-sky-sub {
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+}
+.moon-sky-actions { display: flex; gap: var(--size-2-1); flex-shrink: 0; }
+.moon-sky-icon-btn {
+    padding: var(--size-2-2);
+    height: auto;
+    box-shadow: none;
+    background: transparent;
+}
+.moon-sky-icon-btn.is-loading .svg-icon { animation: moon-sky-spin 1s linear infinite; }
+@keyframes moon-sky-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    .moon-sky-icon-btn.is-loading .svg-icon { animation: none; opacity: 0.5; }
+}
+
+.moon-sky-section { margin-top: var(--size-4-4); }
+.moon-sky-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 24px;
+    margin-bottom: var(--size-2-3);
+    padding-bottom: var(--size-2-1);
+    border-bottom: 1px solid var(--background-modifier-border);
+}
+.moon-sky-section-title {
+    font-size: var(--font-ui-smaller);
+    font-weight: var(--font-semibold);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.moon-sky-insert { opacity: 0; }
+.moon-sky-section:hover .moon-sky-insert,
+.moon-sky-insert:focus-visible { opacity: 1; }
+@media (hover: none) { .moon-sky-insert { opacity: 1; } }
+
+.moon-sky-glyph {
+    font-family: 'Noto Sans Symbols 2', 'Noto Sans Symbols', 'Segoe UI Symbol', 'Apple Symbols', 'DejaVu Sans', sans-serif;
+    font-variant-emoji: text;
+    color: var(--text-normal);
+}
+.moon-sky-num {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.moon-sky-note {
+    margin-top: var(--size-2-3);
+    color: var(--text-faint);
+    font-size: var(--font-ui-smaller);
+}
+.moon-sky-note-warn { color: var(--text-warning, var(--text-muted)); }
+.moon-sky-empty { margin-top: var(--size-4-6); color: var(--text-muted); text-align: center; }
+
+.moon-sky-error {
+    margin-top: var(--size-4-2);
+    padding: var(--size-4-3);
+    border: 1px solid var(--background-modifier-error);
+    border-radius: var(--radius-m);
+}
+.moon-sky-error-title { font-weight: var(--font-semibold); color: var(--text-error); }
+.moon-sky-error-detail { margin-top: var(--size-2-2); color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.moon-sky-error button { margin-top: var(--size-4-2); }
+
+/* Moon */
+.moon-sky-moon { display: flex; align-items: center; gap: var(--size-4-3); }
+.moon-sky-moon-emoji { font-size: 44px; line-height: 1; }
+.moon-sky-moon-phase { font-size: var(--font-ui-medium); font-weight: var(--font-semibold); }
+.moon-sky-moon-pos { color: var(--text-normal); }
+
+.moon-sky-voc {
+    margin-top: var(--size-4-2);
+    padding: var(--size-4-2) var(--size-4-3);
+    border-radius: var(--radius-m);
+    background: var(--background-secondary-alt, var(--background-modifier-hover));
+    border-left: 3px solid var(--background-modifier-border-hover);
+}
+.moon-sky-voc.is-void { border-left-color: var(--interactive-accent); }
+.moon-sky-voc-title {
+    font-weight: var(--font-semibold);
+    color: var(--text-normal);
+}
+.moon-sky-voc.is-void .moon-sky-voc-title { color: var(--text-accent); }
+
+.moon-sky-next-phase {
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-2);
+    margin-top: var(--size-4-2);
+}
+.moon-sky-next-phase-emoji { font-size: 20px; line-height: 1; }
+
+/* Planets */
+.moon-sky-planets { display: grid; row-gap: var(--size-2-1); }
+.moon-sky-planet {
+    display: grid;
+    grid-template-columns: 1.4em minmax(0, 1fr) 1.4em minmax(0, 1.25fr) 4.2em 1.1em;
+    align-items: baseline;
+    column-gap: var(--size-2-2);
+}
+.moon-sky-planet-sign { color: var(--text-muted); }
+.moon-sky-planet-name,
+.moon-sky-planet-sign { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.moon-sky-retro { color: var(--text-accent); }
+
+/* Aspects + transits */
+.moon-sky-aspects { display: grid; row-gap: var(--size-2-1); }
+.moon-sky-aspect {
+    display: grid;
+    grid-template-columns: 4em minmax(0, 1fr) 3.2em;
+    align-items: baseline;
+    column-gap: var(--size-2-2);
+}
+.moon-sky-aspect-glyphs { display: inline-flex; gap: 0.3em; white-space: nowrap; }
+.moon-sky-aspect-symbol { color: var(--text-accent); }
+.moon-sky-aspect-label { color: var(--text-muted); }
+.moon-sky-tag {
+    margin-left: 0.5em;
+    color: var(--text-faint);
+    font-size: var(--font-ui-smaller);
+}
+
+/* Coming up */
+.moon-sky-upcoming { display: grid; row-gap: var(--size-4-2); }
+.moon-sky-event { display: grid; grid-template-columns: 1.4em minmax(0, 1fr); column-gap: var(--size-2-3); }
+
+/* Ki */
+.moon-sky-ki { display: flex; align-items: center; gap: var(--size-4-4); }
+.moon-sky-ki-seq {
+    font-size: 22px;
+    font-weight: var(--font-semibold);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+}
+.moon-sky-ki-parts { display: grid; row-gap: 1px; flex: 1; min-width: 0; }
+.moon-sky-ki-part { display: grid; grid-template-columns: 3.6em minmax(0, 1fr); }
+
+/* Hexagram */
+.moon-sky-hex { display: flex; align-items: center; gap: var(--size-4-3); }
+.moon-sky-hex-figure { display: grid; row-gap: 4px; width: 52px; flex-shrink: 0; }
+.moon-sky-hex-line { display: flex; gap: 8px; height: 5px; }
+.moon-sky-hex-seg { flex: 1; border-radius: 1px; background: var(--text-normal); }
+.moon-sky-hex-line.is-changing .moon-sky-hex-seg { background: var(--interactive-accent); }
+.moon-sky-hex-name { font-weight: var(--font-semibold); }

@@ -6,10 +6,12 @@ import { App, normalizePath, TFile, TFolder } from 'obsidian';
 
 export interface MemoryRecord {
     chart: string;
-    kind: 'chart-reading' | 'discover' | 'interpret-placement';
+    kind: 'chart-reading' | 'discover' | 'interpret-placement' | 'ask-oracle';
     timestamp: string;       // ISO
     sourceNote?: string;     // path of the note this reading was inserted into
     placement?: string;      // for interpret-placement records
+    question?: string;       // for ask-oracle records
+    cast?: { primary: number; relating: number | null; changingLines: number[] };
     notes?: string;          // user's reflection / validation tag
     body: string;            // the LLM output (markdown)
 }
@@ -28,10 +30,15 @@ export async function saveMemoryRecord(app: App, folder: string, record: MemoryR
     const ts = record.timestamp.replace(/[:.]/g, '-');
     const slug = record.placement
         ? slugify(record.placement)
-        : `${record.kind}`;
+        : record.question
+            ? slugify(record.question)
+            : `${record.kind}`;
     const filename = `${record.chart || 'general'}-${ts}-${slug}.md`.replace(/-+/g, '-');
     const filepath = normalizePath(`${dir}/${filename}`);
 
+    const castLine = record.cast
+        ? `cast: { primary: ${record.cast.primary}, relating: ${record.cast.relating ?? 'null'}, changingLines: [${record.cast.changingLines.join(', ')}] }`
+        : null;
     const frontmatter = [
         '---',
         `obsidianmoon-memory: true`,
@@ -39,6 +46,8 @@ export async function saveMemoryRecord(app: App, folder: string, record: MemoryR
         `kind: ${record.kind}`,
         `timestamp: ${record.timestamp}`,
         record.placement ? `placement: "${record.placement.replace(/"/g, '\\"')}"` : null,
+        record.question ? `question: "${record.question.replace(/"/g, '\\"')}"` : null,
+        castLine,
         record.sourceNote ? `source: "${record.sourceNote}"` : null,
         record.notes ? `notes: "${record.notes.replace(/"/g, '\\"')}"` : null,
         '---',

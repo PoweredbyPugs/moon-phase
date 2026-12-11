@@ -14,13 +14,14 @@ Once it's running, point **Settings → Obsidian Moon → General → Server URL
 
 ## Features
 
+- **Sky sidebar** — a live panel in the right sidebar: Moon phase, sign and void-of-course status, planet positions, current aspects, transits to your default chart, upcoming stations / sign changes / eclipses, today's 9 Star Ki and the Plum Blossom hexagram of the hour. Open it from the moon ribbon icon or the **Open Sky Sidebar** command; each section has a button that inserts it into your note
 - Current moon phase + sign + exact degree
 - Next major moon phase this week, exact timestamp
 - All planetary positions or a single planet, with retrograde marks
 - All current aspects, filtered by planet or aspect type
 - **Natal-chart mode** — pick a saved chart and aspect commands return transits to *your* planets via `/transits/:name/now`
 - **Create new charts from settings** — date / time / location-search form posts to `/generate-chart`
-- **9 Star Ki** — today's Ki cascade and natal Ki personal-cycle (pure client-side)
+- **9 Star Ki** — today's Ki and natal Ki personal-cycle. Year and month turn at the exact solar terms (taken from the Sun's position); if the server is unreachable it falls back to fixed calendar dates and says so
 - **I Ching** — three-coin cast, primary + relating hexagrams, King Wen names + judgments (pure client-side)
 - **Midpoint transits**, **eclipses**, **Vimshottari dashas** — opt-in via the Techniques tab, powered by Sweph-server endpoints
 - Templater-friendly: every getter exposed on `window.ObsidianMoon` (and `window.MoonPhasePlugin` as an alias)
@@ -34,6 +35,7 @@ Once it's running, point **Settings → Obsidian Moon → General → Server URL
 
 | Command | Output |
 |---|---|
+| Open Sky Sidebar | Opens the live sky panel in the right sidebar |
 | Current Moon Phase | `🌕 Libra` |
 | Current Moon Degree | `🌕 Libra 15.2˚` |
 | Weekly Phase | Next major phase this week with its sign |
@@ -48,7 +50,7 @@ Once it's running, point **Settings → Obsidian Moon → General → Server URL
 | Command | Output |
 |---|---|
 | Cast Hexagram (insert at cursor) | I Ching cast with primary + relating hexagram |
-| Hexagram Oracle (modal — cast / manual / day) | Full interactive reading: question field, line-by-line DeKorne text, recast, Insert ▾, save to journal |
+| I Ching Oracle (modal — cast / manual / day) | Full interactive reading: question field, line-by-line DeKorne text, recast, Insert ▾, save to journal |
 | Today's 9 Star Ki | Year / Month / Third Ki for today |
 | Natal 9 Star Ki | Birth Ki + today's personal cycle |
 | Midpoint Transits | Current transits aspecting natal midpoints |
@@ -79,6 +81,8 @@ window.ObsidianMoon
 | `getMidpointTransits(chartName?)` | Markdown list of current midpoint transits |
 | `getNextEclipse()` | One-line "Next eclipse: …" |
 | `getDashas(chartName?, levels?)` | Markdown list of dasha periods |
+| `getSkySnapshot()` | Everything the sky sidebar shows, as one object |
+| `openSkySidebar()` | Opens the sky sidebar |
 
 ### Example daily-note template
 
@@ -105,7 +109,7 @@ Major phase this week: <% await window.ObsidianMoon.getWeeklyPhase() %>
 npm install
 npm run dev      # watch-mode build
 npm run build    # production build
-npm test         # vitest run — 53 tests
+npm test         # vitest run
 ```
 
 Code layout:
@@ -116,6 +120,7 @@ src/types.ts                  # Shared type defs + constants
 src/pure.ts                   # Pure logic: settings migration, URL building, filters
 src/techniques/ki.ts          # 9 Star Ki (pure TS, no server)
 src/techniques/hexagram.ts    # I Ching cast + King Wen lookup (pure TS, no server)
+src/sidebar.ts                # Sky sidebar view (renders one snapshot from the plugin)
 src/__tests__/                # vitest suite (Ki canonical fixture, hexagram integrity, …)
 ```
 
@@ -153,12 +158,12 @@ src/__tests__/                # vitest suite (Ki canonical fixture, hexagram int
 **Phase 3.5 — Oracle ✅**
 
 - Dedicated **Oracle** settings tab (I Ching today; Tarot to land here later)
-- **Hexagram Oracle modal** with three modes: Cast / Manual / From the day
+- **I Ching Oracle modal** with three modes: Cast / Manual / From the day
 - Visual hexagram render (HTML, not ASCII)
 - **Per-line drill-down** sourced from the **Gnostic Book of Changes** (DeKorne / Michael Servetus, public-domain at jamesdekorne.com) via knowledge-graph fulltext queries
 - Question field threaded into LLM-synthesis path so readings can answer specific asks
 - Recast / Insert ▾ (Compact / Full / LLM-synthesized) / Save to journal
-- Plum Blossom day-method (year+month+day for trigrams, hour for changing line) and a stable YMD-hash alternative
+- Plum Blossom day-method in its traditional form (year branch + lunar month + lunar day for the upper trigram, plus the double-hour for the lower trigram and the changing line) and a stable YMD-hash alternative that covers all 64 hexagrams
 - Templater hooks: `getDayHexagram()`, `lookupHexagram(number, line?)`
 
 **Phase 4 — One-command Sweph-server setup**

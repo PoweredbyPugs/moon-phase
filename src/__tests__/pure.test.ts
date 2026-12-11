@@ -459,3 +459,116 @@ describe('migrateSettings: v1.2 → v1.3 chart handling', () => {
         expect(out.cycleLookaheadMonths).toBe(6);
     });
 });
+
+/* ── Zodiac positions + event times ── */
+
+import {
+    eclipseTimeLabel, eventTimeLabel, formatLocalTime, longitudeFromSign, signGlyph, timeUntil,
+    upcomingEvents, vocStatus,
+} from '../pure';
+
+describe('longitudeFromSign', () => {
+    it('turns sign + degree into ecliptic longitude', () => {
+        expect(longitudeFromSign('Aries', '0.00')).toBe(0);
+        expect(longitudeFromSign('Sagittarius', '19.11')).toBeCloseTo(259.11, 5);
+        expect(longitudeFromSign('Pisces', 29.5)).toBeCloseTo(359.5, 5);
+    });
+    it('returns null for anything it cannot read', () => {
+        expect(longitudeFromSign('Ophiuchus', '5')).toBeNull();
+        expect(longitudeFromSign('Aries', 'n/a')).toBeNull();
+    });
+});
+
+describe('signGlyph', () => {
+    it('asks for the text form of the glyph', () => {
+        expect(signGlyph('Capricorn')).toBe('♑\uFE0E');
+        expect(signGlyph('Nowhere')).toBe('');
+    });
+});
+
+describe('event times', () => {
+    const NY = { locale: 'en-US', timeZone: 'America/New_York' };
+    it('shows an exact instant in the requested zone', () => {
+        expect(formatLocalTime('2026-12-12T16:05:38.000Z', NY)).toBe('Sat, Dec 12, 11:05 AM');
+        expect(formatLocalTime('2026-12-12T16:05:38.000Z', { locale: 'en-US', timeZone: 'UTC' }))
+            .toBe('Sat, Dec 12, 4:05 PM');
+    });
+    it('prefers the exact instant over the server wall-clock string', () => {
+        expect(eventTimeLabel({ utc: '2026-12-12T16:05:38.000Z', date: '2026-12-12 11:05' }, 'ET', NY))
+            .toBe('Sat, Dec 12, 11:05 AM');
+    });
+    it('labels the zone when only a wall-clock string is available', () => {
+        expect(eventTimeLabel({ date: '2026-12-11 05:00' }, 'UTC')).toBe('2026-12-11 05:00 UTC');
+    });
+    it('labels a legacy eclipse time as Eastern, and converts an exact one', () => {
+        expect(eclipseTimeLabel({ type: 'Annular Solar', date: '2027-02-06', time: '10:59' }))
+            .toBe('2027-02-06 10:59 ET');
+        expect(eclipseTimeLabel(
+            { type: 'Annular Solar', date: '2027-02-06', time: '10:59', utc: '2027-02-06T15:59:38.895Z' },
+            { locale: 'en-US', timeZone: 'UTC' })).toBe('Sat, Feb 6, 3:59 PM');
+    });
+    it('counts down to a future instant', () => {
+        const now = Date.parse('2026-12-11T04:00:00Z');
+        expect(timeUntil(now + 25 * 60000, now)).toBe('in 25m');
+        expect(timeUntil(now + (3 * 60 + 20) * 60000, now)).toBe('in 3h 20m');
+        expect(timeUntil(now + (52 * 60) * 60000, now)).toBe('in 2d 4h');
+        expect(timeUntil(now - 1000, now)).toBe('');
+    });
+});
+
+describe('vocStatus', () => {
+    const periods = [
+        { start: '', end: '', startUtc: '2026-12-10T19:12:24.000Z', endUtc: '2026-12-12T16:05:38.000Z',
+          previousSign: 'Capricorn', newSign: 'Aquarius', lastAspect: 'Moon Square Saturn', duration: '44.9 hours' },
+        { start: '', end: '', startUtc: '2026-12-14T22:39:34.000Z', endUtc: '2026-12-15T04:35:38.000Z',
+          previousSign: 'Aquarius', newSign: 'Pisces', lastAspect: 'Moon Opposition Jupiter', duration: '5.9 hours' },
+    ];
+    it('reports a void in progress', () => {
+        const s = vocStatus(periods, Date.parse('2026-12-11T04:00:00Z'));
+        expect(s.state).toBe('void');
+        if (s.state === 'void') expect(s.period.newSign).toBe('Aquarius');
+    });
+    it('reports the next void when the Moon is not void', () => {
+        const s = vocStatus(periods, Date.parse('2026-12-13T00:00:00Z'));
+        expect(s.state).toBe('next');
+        if (s.state === 'next') expect(s.period.newSign).toBe('Pisces');
+    });
+    it('reports none once every period has passed', () => {
+        expect(vocStatus(periods, Date.parse('2026-12-20T00:00:00Z')).state).toBe('none');
+        expect(vocStatus([], 0).state).toBe('none');
+    });
+    it('refuses to judge periods that carry no exact instants', () => {
+        const legacy = [{ start: '2026-12-12 16:00', end: '2026-12-12 16:30', previousSign: 'Capricorn',
+            lastAspect: 'Moon Square Venus', duration: '0.5 hours' }];
+        expect(vocStatus(legacy, Date.parse('2026-12-11T04:00:00Z')).state).toBe('unknown');
+    });
+});
+
+describe('upcomingEvents', () => {
+    it('drops past events and sorts the rest', () => {
+        const now = Date.parse('2026-12-11T04:00:00Z');
+        const out = upcomingEvents([
+            { id: 'jupiter', utc: '2026-12-13T00:56:40.000Z' },
+            { id: 'saturn', utc: '2026-12-10T23:31:07.000Z' },
+            { id: 'neptune', utc: '2026-12-12T22:17:27.000Z' },
+        ], now);
+        expect(out.map(e => e.id)).toEqual(['neptune', 'jupiter']);
+    });
+    it('keeps events it cannot place in time', () => {
+        const out = upcomingEvents([{ id: 'legacy' }, { id: 'timed', utc: '2030-01-01T00:00:00Z' }] as any[], 0);
+        expect(out.map((e: any) => e.id)).toEqual(['timed', 'legacy']);
+    });
+});
+
+describe('migrateSettings: sidebar', () => {
+    it('adds sidebar defaults to settings saved before the sidebar existed', () => {
+        const s = migrateSettings({ planets: {}, aspects: {} });
+        expect(s.sidebar).toEqual({ hiddenSections: [], refreshMinutes: 5, upcomingDays: 30 });
+    });
+    it('keeps the sections a user has hidden', () => {
+        const s = migrateSettings({ planets: {}, sidebar: { hiddenSections: ['ki'], refreshMinutes: 0 } });
+        expect(s.sidebar.hiddenSections).toEqual(['ki']);
+        expect(s.sidebar.refreshMinutes).toBe(0);
+        expect(s.sidebar.upcomingDays).toBe(30);
+    });
+});

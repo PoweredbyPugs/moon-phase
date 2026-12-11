@@ -2,7 +2,15 @@
  *
  * Ported from Stella's ki.py (PoweredbyPugs/Stella-mcp). Lookup tables
  * preserved verbatim so output matches the reference implementation.
- * Verified against the canonical fixture: 1986-05-01 → 5.9.1. */
+ * Verified against the canonical fixture: 1986-05-01 → 5.9.1.
+ *
+ * Two ways in:
+ *   - calculateKi(date)                — fixed calendar boundaries (Feb 4,
+ *     Mar 6, …). Needs nothing but the date, and can be a day off around a
+ *     boundary, because the real boundaries are solar terms that drift.
+ *   - calculateKiExact(date, sunLon)   — the real boundaries: the Ki year
+ *     turns when the Sun reaches 315° (Lichun, 15° Aquarius) and a Ki month
+ *     every 30° after that. Use this whenever the Sun's longitude is known. */
 
 export interface KiResult {
     date: string;       // ISO YYYY-MM-DD
@@ -13,6 +21,8 @@ export interface KiResult {
     year: KiTrigram;
     month: KiTrigram;
     third: KiTrigram;
+    exact?: boolean;          // true when derived from the Sun's longitude
+    sunLongitude?: number;    // the longitude used, when exact
 }
 
 export interface KiTrigram {
@@ -106,14 +116,32 @@ function dateInRange(month: number, day: number, start: [number, number], end: [
         : (dateVal >= startVal || dateVal <= endVal);   // year-wrap range (Dec-Jan)
 }
 
-export function calculateKiYear(year: number, month: number, day: number): number {
-    let effectiveYear = year;
-    if (month < 2 || (month === 2 && day < 4)) effectiveYear = year - 1;
+/* Ki number of a Ki year, named by the calendar year its Lichun falls in. */
+function kiForKiYear(effectiveYear: number): number {
     if (YEAR_TO_KI[effectiveYear] !== undefined) return YEAR_TO_KI[effectiveYear];
     // Outside table: 9-year cycle, 2026 = Ki 1
     const offset = ((effectiveYear - 2026) % 9 + 9) % 9;
     const ki = 1 - offset;
     return ki <= 0 ? ki + 9 : ki;
+}
+
+export function calculateKiYear(year: number, month: number, day: number): number {
+    let effectiveYear = year;
+    if (month < 2 || (month === 2 && day < 4)) effectiveYear = year - 1;
+    return kiForKiYear(effectiveYear);
+}
+
+/* Exact Ki from the Sun's tropical longitude at the moment in question.
+ * `year` / `month` are the calendar year and month of that moment; they only
+ * decide which side of Lichun a January/February date is on. */
+export function calculateKiFromSun(year: number, month: number, sunLongitude: number): [number, number, number] {
+    const lon = ((sunLongitude % 360) + 360) % 360;
+    // In January and February the Sun is still short of 315° until Lichun.
+    const beforeLichun = month <= 2 && lon >= 240 && lon < 315;
+    const yearKi = kiForKiYear(beforeLichun ? year - 1 : year);
+    const monthIndex = Math.floor((((lon - 315) % 360) + 360) % 360 / 30);   // 0 = Lichun month
+    const s = String(MONTH_TABLE[monthIndex].values[yearKi - 1]);
+    return [yearKi, Number(s[1]), Number(s[2])];
 }
 
 export function calculateKiAll(year: number, month: number, day: number): [number, number, number] {
@@ -146,8 +174,24 @@ export function calculateKi(d: Date): KiResult {
     };
 }
 
-export function calculatePersonalCycle(natalYearKi: number, target: Date): KiCycleResult {
-    const global = calculateKi(target);
+export function calculateKiExact(d: Date, sunLongitude: number): KiResult {
+    const [yearKi, monthKi, thirdKi] = calculateKiFromSun(d.getFullYear(), d.getMonth() + 1, sunLongitude);
+    return {
+        date: isoDate(d),
+        yearKi, monthKi, thirdKi,
+        sequence: `${yearKi}.${monthKi}.${thirdKi}`,
+        year: kiTrigram(yearKi),
+        month: kiTrigram(monthKi),
+        third: kiTrigram(thirdKi),
+        exact: true,
+        sunLongitude,
+    };
+}
+
+/* `globalKi` lets a caller pass an exact Ki for the target moment; without it
+ * the fixed-boundary table is used. */
+export function calculatePersonalCycle(natalYearKi: number, target: Date, globalKi?: KiResult): KiCycleResult {
+    const global = globalKi ?? calculateKi(target);
     const shiftYear = -NUM_TO_IDX[global.yearKi];
     const personalYear = FLYING_SEQUENCE[((NUM_TO_IDX[natalYearKi] + shiftYear) % 9 + 9) % 9];
 
@@ -177,6 +221,10 @@ export function formatKiReport(ki: KiResult): string {
         line(ki.yearKi, ki.year, 'Year Ki'),
         line(ki.monthKi, ki.month, 'Month Ki'),
         line(ki.thirdKi, ki.third, 'Third Ki'),
+        '',
+        ki.exact
+            ? '*Exact: year and month taken from the Sun\'s position.*'
+            : '*Approximate: fixed calendar boundaries; can be a day off near a Ki month or year change.*',
     ].join('\n');
 }
 

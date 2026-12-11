@@ -27,7 +27,10 @@ __export(main_exports, {
   default: () => MoonPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian4 = require("obsidian");
+var import_obsidian5 = require("obsidian");
+
+// src/sidebar.ts
+var import_obsidian = require("obsidian");
 
 // src/types.ts
 var PLANETS = [
@@ -93,6 +96,15 @@ var MOON_PHASE_EMOJI = {
   "Last Quarter": "\u{1F317}",
   "Waning Crescent": "\u{1F318}"
 };
+var SKY_SECTIONS = [
+  { id: "moon", label: "Moon" },
+  { id: "planets", label: "Planets" },
+  { id: "aspects", label: "Aspects in the sky" },
+  { id: "transits", label: "Transits to your chart" },
+  { id: "upcoming", label: "Coming up" },
+  { id: "ki", label: "9 Star Ki" },
+  { id: "hexagram", label: "Hexagram of the hour" }
+];
 var HEXAGRAM_SOURCE = "Gnostic Book of Changes";
 var DEFAULT_SETTINGS = {
   serverUrl: "http://localhost:3000",
@@ -119,6 +131,11 @@ var DEFAULT_SETTINGS = {
     journalFolder: "ObsidianMoon/oracle",
     dayMethod: "plum-blossom",
     autosaveCasts: false
+  },
+  sidebar: {
+    hiddenSections: [],
+    refreshMinutes: 5,
+    upcomingDays: 30
   },
   llm: {
     provider: "off",
@@ -164,7 +181,14 @@ var DEFAULT_SETTINGS = {
     hexagram: true,
     midpoints: false,
     eclipses: false,
-    dashas: false
+    dashas: false,
+    profections: false,
+    zodiacalReleasing: false,
+    lots: false,
+    stations: false,
+    ingresses: false,
+    voc: false,
+    personalTransits: false
   },
   midpointOrb: 2,
   eclipseLookaheadMonths: 12,
@@ -181,7 +205,7 @@ function joinUrl(base, path) {
   return b + p;
 }
 function migrateSettings(raw) {
-  var _a, _b;
+  var _a, _b, _c;
   if (!raw || typeof raw !== "object")
     return { ...DEFAULT_SETTINGS };
   const looksV2 = raw.planets || raw.aspects || raw.selectedChart !== void 0 || raw.defaultChart !== void 0;
@@ -207,6 +231,11 @@ function migrateSettings(raw) {
       oracle: {
         ...DEFAULT_SETTINGS.oracle,
         ...raw.oracle || {}
+      },
+      sidebar: {
+        ...DEFAULT_SETTINGS.sidebar,
+        ...raw.sidebar || {},
+        hiddenSections: Array.isArray((_c = raw.sidebar) == null ? void 0 : _c.hiddenSections) ? raw.sidebar.hiddenSections.slice() : []
       }
     };
   }
@@ -440,6 +469,98 @@ function formatSkyAspectLine(a) {
   const r2 = a.planet2Retrograde ? " \u211E" : "";
   return `${g1}${r1} ${a.aspectSymbol} ${g2}${r2}`;
 }
+var SIGN_NAMES = [
+  "Aries",
+  "Taurus",
+  "Gemini",
+  "Cancer",
+  "Leo",
+  "Virgo",
+  "Libra",
+  "Scorpio",
+  "Sagittarius",
+  "Capricorn",
+  "Aquarius",
+  "Pisces"
+];
+var SIGN_GLYPHS = {
+  Aries: "\u2648",
+  Taurus: "\u2649",
+  Gemini: "\u264A",
+  Cancer: "\u264B",
+  Leo: "\u264C",
+  Virgo: "\u264D",
+  Libra: "\u264E",
+  Scorpio: "\u264F",
+  Sagittarius: "\u2650",
+  Capricorn: "\u2651",
+  Aquarius: "\u2652",
+  Pisces: "\u2653"
+};
+function signGlyph(sign) {
+  const g = SIGN_GLYPHS[sign];
+  return g ? g + "\uFE0E" : "";
+}
+function longitudeFromSign(sign, degreeInSign) {
+  const idx = SIGN_NAMES.indexOf(sign);
+  const deg = typeof degreeInSign === "number" ? degreeInSign : parseFloat(degreeInSign);
+  if (idx < 0 || !Number.isFinite(deg))
+    return null;
+  return idx * 30 + deg;
+}
+function formatLocalTime(iso, opts) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime()))
+    return iso;
+  return d.toLocaleString(opts == null ? void 0 : opts.locale, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: opts == null ? void 0 : opts.timeZone
+  });
+}
+function eventTimeLabel(e, legacyZone, opts) {
+  if (e.utc)
+    return formatLocalTime(e.utc, opts);
+  return e.date ? `${e.date} ${legacyZone}` : "";
+}
+function timeUntil(targetMs, nowMs) {
+  const mins = Math.round((targetMs - nowMs) / 6e4);
+  if (!Number.isFinite(mins) || mins <= 0)
+    return "";
+  if (mins < 60)
+    return `in ${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 48)
+    return `in ${hours}h ${mins % 60}m`;
+  return `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+function vocStatus(periods, nowMs) {
+  if (periods.length === 0)
+    return { state: "none" };
+  if (periods.some((p) => !p.startUtc || !p.endUtc))
+    return { state: "unknown" };
+  const timed = periods.map((p) => ({ p, start: Date.parse(p.startUtc), end: Date.parse(p.endUtc) })).filter((x) => Number.isFinite(x.start) && Number.isFinite(x.end)).sort((a, b) => a.start - b.start);
+  const current = timed.find((x) => x.start <= nowMs && nowMs < x.end);
+  if (current)
+    return { state: "void", period: current.p, endsMs: current.end };
+  const next = timed.find((x) => x.start > nowMs);
+  if (next)
+    return { state: "next", period: next.p, startsMs: next.start };
+  return { state: "none" };
+}
+function upcomingEvents(events, nowMs) {
+  const timed = events.filter((e) => e.utc && Number.isFinite(Date.parse(e.utc))).filter((e) => Date.parse(e.utc) >= nowMs).sort((a, b) => Date.parse(a.utc) - Date.parse(b.utc));
+  const untimed = events.filter((e) => !e.utc);
+  return [...timed, ...untimed];
+}
+function eclipseTimeLabel(e, opts) {
+  if (e.utc)
+    return formatLocalTime(e.utc, opts);
+  return e.time ? `${e.date} ${e.time} ET` : e.date;
+}
 
 // src/techniques/ki.ts
 var KI_TRIGRAMS_DATA = {
@@ -497,15 +618,26 @@ function dateInRange(month, day, start, end) {
   const endVal = end[0] * 100 + end[1];
   return startVal <= endVal ? dateVal >= startVal && dateVal <= endVal : dateVal >= startVal || dateVal <= endVal;
 }
-function calculateKiYear(year, month, day) {
-  let effectiveYear = year;
-  if (month < 2 || month === 2 && day < 4)
-    effectiveYear = year - 1;
+function kiForKiYear(effectiveYear) {
   if (YEAR_TO_KI[effectiveYear] !== void 0)
     return YEAR_TO_KI[effectiveYear];
   const offset = ((effectiveYear - 2026) % 9 + 9) % 9;
   const ki = 1 - offset;
   return ki <= 0 ? ki + 9 : ki;
+}
+function calculateKiYear(year, month, day) {
+  let effectiveYear = year;
+  if (month < 2 || month === 2 && day < 4)
+    effectiveYear = year - 1;
+  return kiForKiYear(effectiveYear);
+}
+function calculateKiFromSun(year, month, sunLongitude) {
+  const lon = (sunLongitude % 360 + 360) % 360;
+  const beforeLichun = month <= 2 && lon >= 240 && lon < 315;
+  const yearKi = kiForKiYear(beforeLichun ? year - 1 : year);
+  const monthIndex = Math.floor(((lon - 315) % 360 + 360) % 360 / 30);
+  const s = String(MONTH_TABLE[monthIndex].values[yearKi - 1]);
+  return [yearKi, Number(s[1]), Number(s[2])];
 }
 function calculateKiAll(year, month, day) {
   const yearKi = calculateKiYear(year, month, day);
@@ -536,8 +668,23 @@ function calculateKi(d) {
     third: kiTrigram(thirdKi)
   };
 }
-function calculatePersonalCycle(natalYearKi, target) {
-  const global = calculateKi(target);
+function calculateKiExact(d, sunLongitude) {
+  const [yearKi, monthKi, thirdKi] = calculateKiFromSun(d.getFullYear(), d.getMonth() + 1, sunLongitude);
+  return {
+    date: isoDate(d),
+    yearKi,
+    monthKi,
+    thirdKi,
+    sequence: `${yearKi}.${monthKi}.${thirdKi}`,
+    year: kiTrigram(yearKi),
+    month: kiTrigram(monthKi),
+    third: kiTrigram(thirdKi),
+    exact: true,
+    sunLongitude
+  };
+}
+function calculatePersonalCycle(natalYearKi, target, globalKi) {
+  const global = globalKi != null ? globalKi : calculateKi(target);
   const shiftYear = -NUM_TO_IDX[global.yearKi];
   const personalYear = FLYING_SEQUENCE[((NUM_TO_IDX[natalYearKi] + shiftYear) % 9 + 9) % 9];
   const shiftMonth = -NUM_TO_IDX[global.monthKi];
@@ -562,7 +709,9 @@ function formatKiReport(ki) {
     "",
     line(ki.yearKi, ki.year, "Year Ki"),
     line(ki.monthKi, ki.month, "Month Ki"),
-    line(ki.thirdKi, ki.third, "Third Ki")
+    line(ki.thirdKi, ki.third, "Third Ki"),
+    "",
+    ki.exact ? "*Exact: year and month taken from the Sun's position.*" : "*Approximate: fixed calendar boundaries; can be a day off near a Ki month or year change.*"
   ].join("\n");
 }
 function isoDate(d) {
@@ -710,22 +859,16 @@ function renderHexagram(lines) {
   }).join("\n");
 }
 var BAGUA_ORDER = ["Heaven", "Lake", "Fire", "Thunder", "Wind", "Water", "Mountain", "Earth"];
+function remainderOrFull(n, mod) {
+  const r = (n % mod + mod) % mod;
+  return r === 0 ? mod : r;
+}
 function trigramByBagua(num) {
-  return BAGUA_ORDER[((num - 1) % 8 + 8) % 8];
+  return BAGUA_ORDER[remainderOrFull(num, 8) - 1];
 }
 function castFromTrigrams(upper, lower, changingLines) {
-  const trigramBits = {
-    Heaven: "111",
-    Lake: "110",
-    Fire: "101",
-    Thunder: "100",
-    Wind: "011",
-    Water: "010",
-    Mountain: "001",
-    Earth: "000"
-  };
-  const lower3 = trigramBits[lower].split("");
-  const upper3 = trigramBits[upper].split("");
+  const lower3 = TRIGRAM_BITS[lower].split("");
+  const upper3 = TRIGRAM_BITS[upper].split("");
   const allBits = [...lower3, ...upper3];
   const lines = allBits.map((bit, idx) => {
     const lineNum = idx + 1;
@@ -742,28 +885,68 @@ function castFromTrigrams(upper, lower, changingLines) {
       value = 7;
     return { value, yin, changing };
   });
-  const primaryNum = hexagramNumberFromBits(allBits.map((b) => b).join(""));
+  const primaryNum = hexagramNumberFromBits(allBits.join(""));
   const primary = getHexagram(primaryNum);
   const relating = changingLines.length > 0 ? getHexagram(hexagramNumberFromBits(
     lines.map((l) => l.changing ? l.yin ? "1" : "0" : l.yin ? "0" : "1").join("")
   )) : null;
   return { lines, primary, relating, changingLines: [...changingLines].sort((a, b) => a - b) };
 }
-function dayHexagram(d, method = "plum-blossom") {
-  const y = d.getFullYear();
-  const m = d.getMonth() + 1;
-  const day = d.getDate();
-  const hour = d.getHours();
-  if (method === "ymd-hash") {
-    const seed = y * 372 + m * 31 + day;
-    const upperNum2 = seed % 8 + 1;
-    const lowerNum2 = (seed * 7 + 3) % 8 + 1;
-    return castFromTrigrams(trigramByBagua(upperNum2), trigramByBagua(lowerNum2), []);
+function plumBlossomFromNumbers(yearBranch, lunarMonth, lunarDay, hourBranch) {
+  const dateSum = yearBranch + lunarMonth + lunarDay;
+  const fullSum = dateSum + hourBranch;
+  return castFromTrigrams(
+    trigramByBagua(dateSum),
+    trigramByBagua(fullSum),
+    [remainderOrFull(fullSum, 6)]
+  );
+}
+function hourBranchNumber(hour) {
+  return Math.floor((hour + 1) % 24 / 2) + 1;
+}
+function yearBranchNumber(relatedYear) {
+  return ((relatedYear - 4) % 12 + 12) % 12 + 1;
+}
+function plumBlossomNumbers(d) {
+  const hourBranch = hourBranchNumber(d.getHours());
+  try {
+    const fmt = new Intl.DateTimeFormat("en-u-ca-chinese", { year: "numeric", month: "numeric", day: "numeric" });
+    const parts = fmt.formatToParts(d);
+    const get = (type) => {
+      var _a, _b;
+      return (_b = (_a = parts.find((p) => p.type === type)) == null ? void 0 : _a.value) != null ? _b : "";
+    };
+    const lunarMonth = parseInt(get("month"), 10);
+    const lunarDay = parseInt(get("day"), 10);
+    const relatedYear = parseInt(get("relatedYear"), 10);
+    if ([lunarMonth, lunarDay, relatedYear].every(Number.isFinite)) {
+      return { yearBranch: yearBranchNumber(relatedYear), lunarMonth, lunarDay, hourBranch, lunar: true };
+    }
+  } catch (e) {
   }
-  const upperNum = (y + m + day) % 8 + 1;
-  const lowerNum = (y + m + day + hour) % 8 + 1;
-  const changingLine = (y + m + day + hour) % 6 + 1;
-  return castFromTrigrams(trigramByBagua(upperNum), trigramByBagua(lowerNum), [changingLine]);
+  return {
+    yearBranch: yearBranchNumber(d.getFullYear()),
+    lunarMonth: d.getMonth() + 1,
+    lunarDay: d.getDate(),
+    hourBranch,
+    lunar: false
+  };
+}
+function mix32(n) {
+  let h = n | 0;
+  h = Math.imul(h ^ h >>> 16, 2246822507);
+  h = Math.imul(h ^ h >>> 13, 3266489909);
+  return (h ^ h >>> 16) >>> 0;
+}
+function dayHexagram(d, method = "plum-blossom") {
+  if (method === "ymd-hash") {
+    const h = mix32(d.getFullYear() * 372 + (d.getMonth() + 1) * 31 + d.getDate());
+    const upperNum = (h & 7) + 1;
+    const lowerNum = (h >>> 3 & 7) + 1;
+    return castFromTrigrams(trigramByBagua(upperNum), trigramByBagua(lowerNum), []);
+  }
+  const n = plumBlossomNumbers(d);
+  return plumBlossomFromNumbers(n.yearBranch, n.lunarMonth, n.lunarDay, n.hourBranch);
 }
 function manualHexagram(num, changingLines = []) {
   if (num < 1 || num > 64)
@@ -802,6 +985,522 @@ function formatCast(cast) {
   return lines.join("\n");
 }
 
+// src/sidebar.ts
+var SKY_VIEW_TYPE = "obsidian-moon-sky";
+var MAX_ASPECT_ROWS = 12;
+var MAX_TRANSIT_ROWS = 12;
+var MAX_UPCOMING_ROWS = 14;
+var REFRESH_CHOICES = [0, 1, 5, 15, 60];
+var MoonSkyView = class extends import_obsidian.ItemView {
+  constructor(leaf, plugin) {
+    super(leaf);
+    this.snap = null;
+    this.loading = false;
+    this.timer = null;
+    this.timerMinutes = -1;
+    this.plugin = plugin;
+  }
+  getViewType() {
+    return SKY_VIEW_TYPE;
+  }
+  getDisplayText() {
+    return "Sky";
+  }
+  getIcon() {
+    return "moon";
+  }
+  async onOpen() {
+    this.contentEl.addClass("moon-sky");
+    this.render();
+    await this.refresh();
+  }
+  async onClose() {
+    this.clearTimer();
+  }
+  /** Fetch a new snapshot and redraw. The previous snapshot stays on screen
+   * while the new one loads. */
+  async refresh() {
+    var _a;
+    this.armTimer();
+    if (this.loading)
+      return;
+    this.loading = true;
+    this.render();
+    try {
+      this.snap = await this.plugin.getSkySnapshot();
+    } catch (err) {
+      this.snap = {
+        fetchedAt: Date.now(),
+        chartName: this.plugin.settings.defaultChart,
+        errors: { planets: (_a = err == null ? void 0 : err.message) != null ? _a : String(err) }
+      };
+    } finally {
+      this.loading = false;
+      this.render();
+    }
+  }
+  /* ── Auto-refresh ── */
+  clearTimer() {
+    if (this.timer !== null)
+      window.clearInterval(this.timer);
+    this.timer = null;
+    this.timerMinutes = -1;
+  }
+  armTimer() {
+    const minutes = Math.max(0, this.plugin.settings.sidebar.refreshMinutes || 0);
+    if (minutes === this.timerMinutes)
+      return;
+    this.clearTimer();
+    this.timerMinutes = minutes;
+    if (minutes === 0)
+      return;
+    this.timer = window.setInterval(() => {
+      void this.refresh();
+    }, minutes * 6e4);
+    this.registerInterval(this.timer);
+  }
+  /* ── Rendering ── */
+  isHidden(id) {
+    return this.plugin.settings.sidebar.hiddenSections.includes(id);
+  }
+  render() {
+    const root = this.contentEl;
+    root.empty();
+    this.renderHeader(root);
+    const snap = this.snap;
+    if (!snap) {
+      root.createDiv({ cls: "moon-sky-empty", text: "Reading the sky\u2026" });
+      return;
+    }
+    if (!snap.planets && !snap.moon && Object.keys(snap.errors).length > 0) {
+      const box = root.createDiv({ cls: "moon-sky-error" });
+      box.createDiv({
+        cls: "moon-sky-error-title",
+        text: `Can't reach Sweph-server at ${this.plugin.settings.serverUrl}`
+      });
+      box.createDiv({ cls: "moon-sky-error-detail", text: Object.values(snap.errors)[0] });
+      box.createDiv({
+        cls: "moon-sky-error-detail",
+        text: "Check that it is running and that the Server URL in Obsidian Moon settings is right."
+      });
+      const retry = box.createEl("button", { text: "Try again" });
+      retry.addEventListener("click", () => {
+        void this.refresh();
+      });
+      this.renderKi(root, snap);
+      this.renderHexagram(root, snap);
+      return;
+    }
+    this.renderMoon(root, snap);
+    this.renderPlanets(root, snap);
+    this.renderAspects(root, snap);
+    this.renderTransits(root, snap);
+    this.renderUpcoming(root, snap);
+    this.renderKi(root, snap);
+    this.renderHexagram(root, snap);
+    if (SKY_SECTIONS.every((s) => this.isHidden(s.id))) {
+      root.createDiv({
+        cls: "moon-sky-empty",
+        text: "Every section is hidden. Use the sliders button above to bring some back."
+      });
+    }
+  }
+  renderHeader(root) {
+    const head = root.createDiv({ cls: "moon-sky-head" });
+    const titles = head.createDiv({ cls: "moon-sky-head-text" });
+    titles.createDiv({ cls: "moon-sky-title", text: "Sky now" });
+    titles.createDiv({
+      cls: "moon-sky-updated",
+      text: this.snap ? `Updated ${formatLocalTime(new Date(this.snap.fetchedAt).toISOString())}` : "Loading\u2026"
+    });
+    const actions = head.createDiv({ cls: "moon-sky-actions" });
+    const refreshBtn = actions.createEl("button", {
+      cls: "clickable-icon moon-sky-icon-btn" + (this.loading ? " is-loading" : ""),
+      attr: { "aria-label": this.loading ? "Refreshing\u2026" : "Refresh" }
+    });
+    (0, import_obsidian.setIcon)(refreshBtn, "refresh-cw");
+    refreshBtn.addEventListener("click", () => {
+      void this.refresh();
+    });
+    const menuBtn = actions.createEl("button", {
+      cls: "clickable-icon moon-sky-icon-btn",
+      attr: { "aria-label": "Sections and refresh" }
+    });
+    (0, import_obsidian.setIcon)(menuBtn, "sliders-horizontal");
+    menuBtn.addEventListener("click", (evt) => this.openMenu(evt));
+  }
+  openMenu(evt) {
+    const menu = new import_obsidian.Menu();
+    const sidebar = this.plugin.settings.sidebar;
+    for (const section of SKY_SECTIONS) {
+      const hidden = sidebar.hiddenSections.includes(section.id);
+      menu.addItem((item) => item.setTitle(section.label).setChecked(!hidden).onClick(async () => {
+        sidebar.hiddenSections = hidden ? sidebar.hiddenSections.filter((id) => id !== section.id) : [...sidebar.hiddenSections, section.id];
+        await this.plugin.saveSettings();
+      }));
+    }
+    menu.addSeparator();
+    for (const minutes of REFRESH_CHOICES) {
+      menu.addItem((item) => item.setTitle(minutes === 0 ? "Refresh by hand only" : `Refresh every ${minutes} min`).setChecked(sidebar.refreshMinutes === minutes).onClick(async () => {
+        sidebar.refreshMinutes = minutes;
+        await this.plugin.saveSettings();
+      }));
+    }
+    menu.showAtMouseEvent(evt);
+  }
+  /** A titled section with an "insert at cursor" button. Returns its body. */
+  section(root, id, title, insertText) {
+    const wrap = root.createDiv({ cls: `moon-sky-section moon-sky-section-${id}` });
+    const head = wrap.createDiv({ cls: "moon-sky-section-head" });
+    head.createDiv({ cls: "moon-sky-section-title", text: title });
+    if (insertText) {
+      const btn = head.createEl("button", {
+        cls: "clickable-icon moon-sky-icon-btn moon-sky-insert",
+        attr: { "aria-label": "Insert into note" }
+      });
+      (0, import_obsidian.setIcon)(btn, "corner-down-left");
+      btn.addEventListener("click", () => {
+        void this.insert(insertText());
+      });
+    }
+    return wrap.createDiv({ cls: "moon-sky-section-body" });
+  }
+  note(parent, text, cls = "moon-sky-note") {
+    parent.createDiv({ cls, text });
+  }
+  /* ── Moon ── */
+  renderMoon(root, snap) {
+    var _a, _b;
+    if (this.isHidden("moon"))
+      return;
+    const moon = snap.moon;
+    const body = this.section(root, "moon", "Moon", moon ? () => `${moonPhaseEmoji(moon.moonPhase)} ${moon.moonSign} ${moon.degreeInSign}\u02DA` : void 0);
+    if (!moon) {
+      this.note(body, `Moon unavailable: ${(_a = snap.errors.moon) != null ? _a : "no data"}`, "moon-sky-note moon-sky-note-warn");
+      return;
+    }
+    const hero = body.createDiv({ cls: "moon-sky-moon" });
+    hero.createDiv({ cls: "moon-sky-moon-emoji", text: moonPhaseEmoji(moon.moonPhase) });
+    const info = hero.createDiv({ cls: "moon-sky-moon-info" });
+    info.createDiv({ cls: "moon-sky-moon-phase", text: moon.moonPhase });
+    const pos = info.createDiv({ cls: "moon-sky-moon-pos" });
+    pos.createSpan({ cls: "moon-sky-glyph", text: signGlyph(moon.moonSign) });
+    pos.createSpan({ text: ` ${moon.moonSign} ${moon.degreeInSign}\xB0` });
+    const age = parseFloat((_b = moon.moonAge) != null ? _b : "");
+    if (Number.isFinite(age)) {
+      info.createDiv({ cls: "moon-sky-sub", text: `${age.toFixed(1)} days since new` });
+    }
+    this.renderVoc(body, snap);
+    if (snap.nextPhase) {
+      const p = snap.nextPhase;
+      const row = body.createDiv({ cls: "moon-sky-next-phase" });
+      row.createSpan({ cls: "moon-sky-next-phase-emoji", text: moonPhaseEmoji(p.moonPhase) });
+      const text = row.createDiv();
+      text.createDiv({ text: `${p.moonPhase} in ${p.moonSign}` });
+      const until = p.utc ? timeUntil(Date.parse(p.utc), snap.fetchedAt) : "";
+      text.createDiv({
+        cls: "moon-sky-sub",
+        text: [eventTimeLabel(p, "ET"), until].filter(Boolean).join(" \xB7 ")
+      });
+    }
+  }
+  renderVoc(body, snap) {
+    if (!snap.voc) {
+      if (snap.errors.voc)
+        this.note(body, `Void of course unavailable: ${snap.errors.voc}`, "moon-sky-note moon-sky-note-warn");
+      return;
+    }
+    const status = vocStatus(snap.voc, snap.fetchedAt);
+    if (status.state === "unknown") {
+      this.note(
+        body,
+        "Void-of-course times need the updated Sweph-server; this one reports them unreliably.",
+        "moon-sky-note moon-sky-note-warn"
+      );
+      return;
+    }
+    if (status.state === "none")
+      return;
+    const p = status.period;
+    const box = body.createDiv({ cls: "moon-sky-voc" + (status.state === "void" ? " is-void" : "") });
+    if (status.state === "void") {
+      box.createDiv({ cls: "moon-sky-voc-title", text: "Void of course" });
+      box.createDiv({
+        text: `until ${formatLocalTime(p.endUtc)}` + (p.newSign ? `, when it enters ${p.newSign}` : "")
+      });
+      box.createDiv({
+        cls: "moon-sky-sub",
+        text: [timeUntil(status.endsMs, snap.fetchedAt), `last aspect: ${p.lastAspect.replace(/^Moon /, "")}`].filter(Boolean).join(" \xB7 ")
+      });
+    } else {
+      box.createDiv({ cls: "moon-sky-voc-title", text: "Next void of course" });
+      box.createDiv({ text: `${formatLocalTime(p.startUtc)} \u2192 ${formatLocalTime(p.endUtc)}` });
+      box.createDiv({
+        cls: "moon-sky-sub",
+        text: [timeUntil(status.startsMs, snap.fetchedAt), `lasts ${p.duration}`].filter(Boolean).join(" \xB7 ")
+      });
+    }
+  }
+  /* ── Planets ── */
+  renderPlanets(root, snap) {
+    var _a, _b;
+    if (this.isHidden("planets"))
+      return;
+    const planets = ((_a = snap.planets) != null ? _a : []).filter((p) => this.plugin.settings.planets[p.name]);
+    const body = this.section(root, "planets", "Planets", planets.length ? () => planets.map(formatPlanetLine).join("\n") : void 0);
+    if (!snap.planets) {
+      this.note(body, `Planets unavailable: ${(_b = snap.errors.planets) != null ? _b : "no data"}`, "moon-sky-note moon-sky-note-warn");
+      return;
+    }
+    if (planets.length === 0) {
+      this.note(body, "No planets are switched on in settings.");
+      return;
+    }
+    const grid = body.createDiv({ cls: "moon-sky-planets" });
+    for (const p of planets) {
+      const row = grid.createDiv({ cls: "moon-sky-planet" + (p.isRetrograde ? " is-retro" : "") });
+      row.createSpan({ cls: "moon-sky-glyph", text: planetGlyph(p.name) });
+      row.createSpan({ cls: "moon-sky-planet-name", text: p.name });
+      row.createSpan({ cls: "moon-sky-glyph", text: signGlyph(p.sign), attr: { "aria-hidden": "true" } });
+      row.createSpan({ cls: "moon-sky-planet-sign", text: p.sign });
+      row.createSpan({ cls: "moon-sky-num", text: `${p.degreeInSign}\xB0` });
+      row.createSpan({
+        cls: "moon-sky-retro",
+        text: p.isRetrograde ? "\u211E" : "",
+        attr: p.isRetrograde ? { "aria-label": "retrograde" } : {}
+      });
+    }
+  }
+  /* ── Aspects in the sky ── */
+  renderAspects(root, snap) {
+    var _a, _b;
+    if (this.isHidden("aspects"))
+      return;
+    const all = [...(_a = snap.aspects) != null ? _a : []].sort((a, b) => parseFloat(a.orb) - parseFloat(b.orb));
+    const shown = all.slice(0, MAX_ASPECT_ROWS);
+    const body = this.section(root, "aspects", "Aspects in the sky", shown.length ? () => shown.map(formatSkyAspectLine).join("\n") : void 0);
+    if (!snap.aspects) {
+      this.note(body, `Aspects unavailable: ${(_b = snap.errors.aspects) != null ? _b : "no data"}`, "moon-sky-note moon-sky-note-warn");
+      return;
+    }
+    if (shown.length === 0) {
+      this.note(body, "No aspects among the planets and aspect types switched on in settings.");
+      return;
+    }
+    const list = body.createDiv({ cls: "moon-sky-aspects" });
+    for (const a of shown) {
+      this.aspectRow(
+        list,
+        a.planet1,
+        a.aspectSymbol,
+        a.planet2,
+        `${a.planet1} ${a.aspectName.toLowerCase()} ${a.planet2}`,
+        a.orb,
+        ""
+      );
+    }
+    if (all.length > shown.length)
+      this.note(body, `Tightest ${shown.length} of ${all.length}.`);
+  }
+  aspectRow(list, p1, symbol, p2, label, orb, tag) {
+    const row = list.createDiv({ cls: "moon-sky-aspect" });
+    const glyphs = row.createSpan({ cls: "moon-sky-aspect-glyphs", attr: { "aria-hidden": "true" } });
+    glyphs.createSpan({ cls: "moon-sky-glyph", text: planetGlyph(p1) });
+    glyphs.createSpan({ cls: "moon-sky-aspect-symbol", text: symbol });
+    glyphs.createSpan({ cls: "moon-sky-glyph", text: planetGlyph(p2) });
+    const text = row.createSpan({ cls: "moon-sky-aspect-label", text: label });
+    if (tag)
+      text.createSpan({ cls: "moon-sky-tag", text: tag });
+    row.createSpan({ cls: "moon-sky-num", text: `${orb}\xB0` });
+  }
+  /* ── Transits to the default chart ── */
+  shownTransits(snap) {
+    var _a;
+    const settings = this.plugin.settings;
+    return ((_a = snap.transits) != null ? _a : []).filter((t) => settings.planets[t.transit.planet]).filter((t) => {
+      const name = natalAspectName(t.aspect);
+      return name !== null && settings.aspects[name];
+    }).sort((a, b) => parseFloat(a.orb) - parseFloat(b.orb));
+  }
+  renderTransits(root, snap) {
+    var _a, _b;
+    if (this.isHidden("transits"))
+      return;
+    const chart = snap.chartName;
+    const title = chart ? `Transits to ${chart}` : "Transits to your chart";
+    const all = this.shownTransits(snap);
+    const shown = all.slice(0, MAX_TRANSIT_ROWS);
+    const natalName = (t) => {
+      var _a2, _b2;
+      return (_b2 = (_a2 = t.natal.planet) != null ? _a2 : t.natal.point) != null ? _b2 : "natal point";
+    };
+    const body = this.section(root, "transits", title, shown.length ? () => shown.map((t) => `- ${t.transit.planet} ${t.aspect} natal ${natalName(t)} (orb ${t.orb}\xB0${t.phase ? `, ${t.phase}` : ""})`).join("\n") : void 0);
+    if (!chart) {
+      this.note(body, "Pick a default chart in Obsidian Moon settings \u2192 Natal Chart to see transits to it here.");
+      return;
+    }
+    if (!snap.transits) {
+      this.note(body, `Transits unavailable: ${(_a = snap.errors.transits) != null ? _a : "no data"}`, "moon-sky-note moon-sky-note-warn");
+      return;
+    }
+    if (shown.length === 0) {
+      this.note(body, `Nothing within ${this.plugin.settings.natalOrb}\xB0 right now.`);
+      return;
+    }
+    const list = body.createDiv({ cls: "moon-sky-aspects" });
+    for (const t of shown) {
+      const aspectName = natalAspectName(t.aspect);
+      this.aspectRow(
+        list,
+        t.transit.planet,
+        t.symbol || ASPECT_SYMBOLS[aspectName],
+        natalName(t),
+        `${t.transit.planet} ${t.aspect} ${natalName(t)}`,
+        t.orb,
+        (_b = t.phase) != null ? _b : ""
+      );
+    }
+    if (all.length > shown.length)
+      this.note(body, `Tightest ${shown.length} of ${all.length}.`);
+  }
+  /* ── Coming up ── */
+  upcomingRows(snap) {
+    var _a, _b, _c;
+    const rows = [];
+    for (const s of (_a = snap.stations) != null ? _a : []) {
+      rows.push({
+        utc: s.utc,
+        when: eventTimeLabel(s, "UTC"),
+        glyph: planetGlyph(s.planet),
+        text: `${s.planet} stations ${s.type.toLowerCase()}`,
+        detail: `${s.degreeInSign}\xB0 ${s.sign}`
+      });
+    }
+    for (const i of (_b = snap.ingresses) != null ? _b : []) {
+      rows.push({
+        utc: i.utc,
+        when: eventTimeLabel(i, "UTC"),
+        glyph: planetGlyph(i.planet),
+        text: `${i.planet} enters ${i.toSign}`,
+        detail: i.isRetrograde ? `retrograde, from ${i.fromSign}` : `from ${i.fromSign}`
+      });
+    }
+    for (const e of (_c = snap.eclipses) != null ? _c : []) {
+      rows.push({
+        utc: e.utc,
+        when: eclipseTimeLabel(e),
+        glyph: e.category === "lunar" ? "\u{1F315}" : "\u{1F311}",
+        text: `${e.type} eclipse`,
+        detail: e.sign && e.degreeInSign ? `${e.degreeInSign}\xB0 ${e.sign}` : ""
+      });
+    }
+    return upcomingEvents(rows, snap.fetchedAt).slice(0, MAX_UPCOMING_ROWS);
+  }
+  renderUpcoming(root, snap) {
+    if (this.isHidden("upcoming"))
+      return;
+    const days = this.plugin.settings.sidebar.upcomingDays;
+    const rows = this.upcomingRows(snap);
+    const body = this.section(root, "upcoming", `Coming up \xB7 next ${days} days`, rows.length ? () => rows.map((r) => `- ${r.when} \u2014 ${r.text}${r.detail ? ` (${r.detail})` : ""}`).join("\n") : void 0);
+    const failed = ["stations", "ingresses", "eclipses"].filter((k) => snap.errors[k]);
+    if (rows.length === 0 && failed.length === 0) {
+      this.note(body, "No stations, sign changes or eclipses in this window.");
+    }
+    const list = body.createDiv({ cls: "moon-sky-upcoming" });
+    for (const r of rows) {
+      const row = list.createDiv({ cls: "moon-sky-event" });
+      row.createSpan({ cls: "moon-sky-glyph", text: r.glyph, attr: { "aria-hidden": "true" } });
+      const text = row.createDiv({ cls: "moon-sky-event-text" });
+      text.createDiv({ text: r.text });
+      text.createDiv({
+        cls: "moon-sky-sub",
+        text: [r.when, r.detail].filter(Boolean).join(" \xB7 ")
+      });
+    }
+    if (rows.some((r) => !r.utc)) {
+      this.note(body, "Times marked UTC come from an older Sweph-server and can be hours late.", "moon-sky-note moon-sky-note-warn");
+    }
+    for (const k of failed) {
+      this.note(body, `${k[0].toUpperCase()}${k.slice(1)} unavailable: ${snap.errors[k]}`, "moon-sky-note moon-sky-note-warn");
+    }
+  }
+  /* ── 9 Star Ki ── */
+  renderKi(root, snap) {
+    if (this.isHidden("ki") || !snap.ki)
+      return;
+    const ki = snap.ki;
+    const body = this.section(root, "ki", "9 Star Ki", () => formatKiReport(ki));
+    const wrap = body.createDiv({ cls: "moon-sky-ki" });
+    wrap.createDiv({ cls: "moon-sky-ki-seq", text: ki.sequence });
+    const parts = wrap.createDiv({ cls: "moon-sky-ki-parts" });
+    for (const [label, t] of [["Year", ki.year], ["Month", ki.month], ["Third", ki.third]]) {
+      const row = parts.createDiv({ cls: "moon-sky-ki-part" });
+      row.createSpan({ cls: "moon-sky-sub", text: label });
+      row.createSpan({ text: `${t.number} ${t.trigram} ${t.name}` });
+    }
+    if (!ki.exact) {
+      this.note(body, "From fixed calendar dates \u2014 can be a day off near a Ki month or year change.");
+    }
+  }
+  /* ── Hexagram of the hour ── */
+  renderHexagram(root, snap) {
+    if (this.isHidden("hexagram") || !snap.hexagram)
+      return;
+    const cast = snap.hexagram;
+    const body = this.section(root, "hexagram", "Hexagram of the hour", () => formatCast(cast));
+    const wrap = body.createDiv({ cls: "moon-sky-hex" });
+    this.hexFigure(wrap.createDiv({ cls: "moon-sky-hex-figure" }), cast.lines);
+    const info = wrap.createDiv({ cls: "moon-sky-hex-info" });
+    info.createDiv({ cls: "moon-sky-hex-name", text: `${cast.primary.number} \xB7 ${cast.primary.name}` });
+    info.createDiv({ cls: "moon-sky-sub", text: `${cast.primary.upper} above, ${cast.primary.lower} below` });
+    if (cast.relating) {
+      info.createDiv({
+        cls: "moon-sky-sub",
+        text: `Line ${cast.changingLines.join(", ")} changing \u2192 ${cast.relating.number} ${cast.relating.name}`
+      });
+    }
+    this.note(body, "Plum Blossom, from the lunar date and double-hour.");
+  }
+  hexFigure(parent, lines) {
+    for (let i = 5; i >= 0; i--) {
+      const l = lines[i];
+      const line = parent.createDiv({
+        cls: "moon-sky-hex-line" + (l.yin ? " is-yin" : " is-yang") + (l.changing ? " is-changing" : "")
+      });
+      line.createSpan({ cls: "moon-sky-hex-seg" });
+      if (l.yin)
+        line.createSpan({ cls: "moon-sky-hex-seg" });
+    }
+  }
+  /* ── Insert into the note ── */
+  targetEditor() {
+    var _a;
+    const workspace = this.app.workspace;
+    const active = (_a = workspace.activeEditor) == null ? void 0 : _a.editor;
+    if (active)
+      return active;
+    const leaf = typeof workspace.getMostRecentLeaf === "function" ? workspace.getMostRecentLeaf(workspace.rootSplit) : null;
+    const view = leaf == null ? void 0 : leaf.view;
+    return view instanceof import_obsidian.MarkdownView ? view.editor : null;
+  }
+  async insert(text) {
+    if (!text)
+      return;
+    const editor = this.targetEditor();
+    if (editor) {
+      editor.replaceSelection(text);
+      new import_obsidian.Notice("Inserted into your note.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      new import_obsidian.Notice("No note is open \u2014 copied to the clipboard instead.");
+    } catch (e) {
+      new import_obsidian.Notice("No note is open to insert into.");
+    }
+  }
+};
+
 // src/knowledge/backend.ts
 var NullKnowledgeBackend = class {
   constructor() {
@@ -839,7 +1538,7 @@ function formatChunks(chunks, query) {
 }
 
 // src/knowledge/neo4j.ts
-var import_obsidian = require("obsidian");
+var import_obsidian2 = require("obsidian");
 var Neo4jKnowledgeBackend = class {
   constructor(config) {
     this.config = config;
@@ -857,7 +1556,7 @@ var Neo4jKnowledgeBackend = class {
     const base = this.config.httpUri.replace(/\/+$/, "");
     const url = `${base}/db/${this.database}/tx/commit`;
     const auth = btoa(`${this.config.user}:${this.config.password}`);
-    const res = await (0, import_obsidian.requestUrl)({
+    const res = await (0, import_obsidian2.requestUrl)({
       url,
       method: "POST",
       headers: {
@@ -1000,7 +1699,7 @@ var PLANET_GLYPHS_TO_NAME = {
   "\u2646": "neptune",
   "\u2647": "pluto"
 };
-var SIGN_NAMES = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"];
+var SIGN_NAMES2 = ["aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces"];
 var SIGN_GLYPHS_TO_NAME = {
   "\u2648": "aries",
   "\u2649": "taurus",
@@ -1073,7 +1772,7 @@ function parsePlacement(text) {
     }
   }
   if (!out.sign) {
-    for (const name of SIGN_NAMES) {
+    for (const name of SIGN_NAMES2) {
       const re = new RegExp(`\\b${name}\\b`, "i");
       if (re.test(consumed)) {
         out.sign = name;
@@ -1131,7 +1830,7 @@ var NullLLMProvider = class {
 };
 
 // src/synthesis/registry.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 function joinSystem(messages) {
   const systems = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
   const rest = messages.filter((m) => m.role !== "system");
@@ -1307,7 +2006,7 @@ var RegistryLLMProvider = class {
     const url = this.def.buildUrl(this.config, opts);
     const body = this.def.buildBody(this.config, opts);
     const headers = this.def.buildHeaders(this.config);
-    const res = await (0, import_obsidian2.requestUrl)({
+    const res = await (0, import_obsidian3.requestUrl)({
       url,
       method: "POST",
       headers,
@@ -1400,6 +2099,57 @@ ${knowledgeBlock(opts.knowledge)}
     }
   ];
 }
+var ORACLE_SYSTEM_PROMPT = `You are a contemplative companion reading the I Ching with a seeker.
+The seeker asked a question and the oracle responded with a hexagram cast.
+
+Your job: reflect the cast back as themes, images, tensions, and questions to sit with.
+Speak in the suggestive voice of the I Ching itself \u2014 open-ended, allusive, image-laden.
+
+Constraints:
+- DO NOT prescribe action ("you should\u2026", "don't\u2026", "make sure to\u2026").
+- DO use "what if\u2026", "consider\u2026", "notice that\u2026", "the figure suggests\u2026".
+- Surface multiple possible angles when the cast is ambiguous; ambiguity is the point.
+- If a relating hexagram is present, treat the movement (primary \u2192 relating) as the heart of the reading.
+- Ground in the retrieved knowledge chunks when relevant, but synthesize \u2014 don't just quote.
+- Stay in Markdown. Brief paragraphs, no bullet lists of "interpretations."
+- End with one open question for the seeker to sit with.`;
+function askOracleMessages(opts) {
+  const linesLine = opts.changingLines.length ? `Changing lines: ${opts.changingLines.join(", ")} (bottom-up).` : "No changing lines \u2014 the hexagram stands as itself.";
+  const relatingBlock = opts.relating ? `### Relating hexagram (the movement toward)
+**${opts.relating.number} \xB7 ${opts.relating.name} (${opts.relating.chinese})**
+Trigrams: ${opts.relating.upper} above ${opts.relating.lower}
+Judgment: ${opts.relating.judgment}` : "_(No relating hexagram \u2014 situation is stable.)_";
+  return [
+    { role: "system", content: ORACLE_SYSTEM_PROMPT },
+    {
+      role: "user",
+      content: `# Question
+
+> ${opts.question.trim() || "_(no question stated \u2014 the seeker is open to whatever the oracle offers)_"}
+
+# The cast
+
+### Primary hexagram
+**${opts.primary.number} \xB7 ${opts.primary.name} (${opts.primary.chinese})**
+Trigrams: ${opts.primary.upper} above ${opts.primary.lower}
+Judgment: ${opts.primary.judgment}
+
+${linesLine}
+
+${relatingBlock}
+
+# Retrieved knowledge
+${knowledgeBlock(opts.knowledge)}
+
+# What to write
+Reflect the cast on the question. Two or three short paragraphs.
+- Start with the image the primary hexagram offers in light of the question.
+- If there are changing lines, voice what they're saying.
+- If there's a relating hexagram, name the movement.
+- End with one question for the seeker.`
+    }
+  ];
+}
 function interpretPlacementMessages(opts) {
   return [
     { role: "system", content: SYSTEM_PROMPT_BASE },
@@ -1447,6 +2197,20 @@ async function synthesizeDiscover(deps, opts) {
   }) : [];
   return runLLM(deps, discoverPatternsMessages({ ...opts, knowledge }));
 }
+async function synthesizeAskOracle(deps, opts) {
+  var _a;
+  let knowledge = [];
+  if (deps.knowledge.isConfigured()) {
+    const primaryQ = `Hexagram ${opts.primary.number} ${opts.primary.name}`;
+    const relatingQ = opts.relating ? ` Hexagram ${opts.relating.number} ${opts.relating.name}` : "";
+    knowledge = await deps.knowledge.search({
+      query: primaryQ + relatingQ,
+      tradition: "iching",
+      limit: (_a = deps.knowledgeLimit) != null ? _a : 6
+    });
+  }
+  return runLLM(deps, askOracleMessages({ ...opts, knowledge }));
+}
 async function synthesizePlacement(deps, placementText) {
   var _a;
   const parsed = parsePlacement(placementText);
@@ -1466,21 +2230,23 @@ async function synthesizePlacement(deps, placementText) {
 }
 
 // src/synthesis/memory.ts
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 async function saveMemoryRecord(app, folder, record) {
-  const dir = (0, import_obsidian3.normalizePath)(folder);
+  var _a;
+  const dir = (0, import_obsidian4.normalizePath)(folder);
   let existing = app.vault.getAbstractFileByPath(dir);
   if (!existing) {
     await app.vault.createFolder(dir);
     existing = app.vault.getAbstractFileByPath(dir);
   }
-  if (!(existing instanceof import_obsidian3.TFolder)) {
+  if (!(existing instanceof import_obsidian4.TFolder)) {
     throw new Error(`Memory path "${dir}" exists and is not a folder.`);
   }
   const ts = record.timestamp.replace(/[:.]/g, "-");
-  const slug = record.placement ? slugify(record.placement) : `${record.kind}`;
+  const slug = record.placement ? slugify(record.placement) : record.question ? slugify(record.question) : `${record.kind}`;
   const filename = `${record.chart || "general"}-${ts}-${slug}.md`.replace(/-+/g, "-");
-  const filepath = (0, import_obsidian3.normalizePath)(`${dir}/${filename}`);
+  const filepath = (0, import_obsidian4.normalizePath)(`${dir}/${filename}`);
+  const castLine2 = record.cast ? `cast: { primary: ${record.cast.primary}, relating: ${(_a = record.cast.relating) != null ? _a : "null"}, changingLines: [${record.cast.changingLines.join(", ")}] }` : null;
   const frontmatter = [
     "---",
     `obsidianmoon-memory: true`,
@@ -1488,6 +2254,8 @@ async function saveMemoryRecord(app, folder, record) {
     `kind: ${record.kind}`,
     `timestamp: ${record.timestamp}`,
     record.placement ? `placement: "${record.placement.replace(/"/g, '\\"')}"` : null,
+    record.question ? `question: "${record.question.replace(/"/g, '\\"')}"` : null,
+    castLine2,
     record.sourceNote ? `source: "${record.sourceNote}"` : null,
     record.notes ? `notes: "${record.notes.replace(/"/g, '\\"')}"` : null,
     "---"
@@ -1503,7 +2271,7 @@ function slugify(s) {
 }
 
 // main.ts
-var MoonPlugin = class extends import_obsidian4.Plugin {
+var MoonPlugin = class extends import_obsidian5.Plugin {
   constructor() {
     super(...arguments);
     this.knowledge = new NullKnowledgeBackend();
@@ -1527,52 +2295,70 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
       getNatalKi: this.getNatalKi.bind(this),
       getDailyHexagram: this.getDailyHexagram.bind(this),
       getDayHexagram: this.getDayHexagram.bind(this),
+      getPlumBlossomHexagram: this.getPlumBlossomHexagram.bind(this),
       lookupHexagram: this.lookupHexagram.bind(this),
       getMidpointTransits: this.getMidpointTransits.bind(this),
       getNextEclipse: this.getNextEclipse.bind(this),
       getDashas: this.getDashas.bind(this),
+      getProfections: this.getProfections.bind(this),
+      getZodiacalReleasing: this.getZodiacalReleasing.bind(this),
+      getLots: this.getLots.bind(this),
+      getPlanetaryStations: this.getPlanetaryStations.bind(this),
+      getPlanetaryIngresses: this.getPlanetaryIngresses.bind(this),
+      getVoidOfCourseMoons: this.getVoidOfCourseMoons.bind(this),
+      getPersonalTransits: this.getPersonalTransits.bind(this),
       getCycle: this.getCycle.bind(this),
       searchKnowledge: this.searchKnowledge.bind(this),
       interpretPlacement: this.interpretPlacement.bind(this),
       // Synthesis
       chartReading: this.chartReading.bind(this),
       discoverPatterns: this.discoverPatterns.bind(this),
-      interpretPlacementLLM: this.interpretPlacementLLM.bind(this)
+      interpretPlacementLLM: this.interpretPlacementLLM.bind(this),
+      askOracle: this.askOracle.bind(this),
+      // Sidebar
+      getSkySnapshot: this.getSkySnapshot.bind(this),
+      openSkySidebar: this.activateSkyView.bind(this)
     };
+    this.skyRefreshTimer = null;
   }
   async onload() {
     await this.loadSettings();
     this.rebuildKnowledgeBackend();
     this.rebuildLLMProvider();
     this.addSettingTab(new MoonSettingTab(this.app, this));
+    this.registerView(SKY_VIEW_TYPE, (leaf) => new MoonSkyView(leaf, this));
+    this.addRibbonIcon("moon", "Open sky sidebar", () => {
+      void this.activateSkyView();
+    });
+    this.addCommand({
+      id: "open-sky-sidebar",
+      name: "Open Sky Sidebar",
+      callback: () => {
+        void this.activateSkyView();
+      }
+    });
     window.ObsidianMoon = this.api;
     window.MoonPhasePlugin = this.api;
     this.addToggleable(
       "current-moon-phase",
       "Current Moon Phase",
       "Moon",
-      (editor) => {
-        this.getCurrentMoonPhase().then((s) => editor.replaceSelection(s));
-      }
+      (editor) => this.getCurrentMoonPhase().then((s) => editor.replaceSelection(s))
     );
     this.addToggleable(
       "current-moon-degree",
       "Current Moon Degree",
       "Moon",
-      (editor) => {
-        this.getCurrentMoonDegree().then((s) => editor.replaceSelection(s));
-      }
+      (editor) => this.getCurrentMoonDegree().then((s) => editor.replaceSelection(s))
     );
     this.addToggleable(
       "weekly-phase",
       "Weekly Phase",
       "Moon",
-      (editor) => {
-        this.getWeeklyPhase().then((s) => editor.replaceSelection(s));
-      }
+      (editor) => this.getWeeklyPhase().then((s) => editor.replaceSelection(s))
     );
     this.addToggleable("planetary-positions", "All Planetary Positions", "Planets", (editor) => {
-      this.getPlanetaryData().then((data) => {
+      return this.getPlanetaryData().then((data) => {
         editor.replaceSelection(data.planets.map(formatPlanetLine).join("\n"));
       }).catch((err) => this.handleError(editor, "planetary data", err));
     });
@@ -1582,7 +2368,7 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
         `${planetName} Position`,
         "Planets",
         (editor) => {
-          this.getPlanetaryData().then((data) => {
+          return this.getPlanetaryData().then((data) => {
             const planet = data.planets.find((p) => p.name === planetName);
             editor.replaceSelection(planet ? formatPlanetLine(planet) : `Error: ${planetName} data not found`);
           }).catch((err) => this.handleError(editor, `${planetName} data`, err));
@@ -1590,7 +2376,7 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
       );
     }
     this.addToggleable("all-aspects", "All Current Aspects", "Aspects", (editor) => {
-      this.getEffectiveAspects().then((aspects) => {
+      return this.getEffectiveAspects().then((aspects) => {
         if (aspects.length === 0) {
           editor.replaceSelection("No significant aspects currently.");
           return;
@@ -1604,7 +2390,7 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
         `${planetName} Aspects`,
         "Aspects",
         (editor) => {
-          this.getEffectiveAspects().then((aspects) => {
+          return this.getEffectiveAspects().then((aspects) => {
             const relevant = aspects.filter((a) => a.planet1 === planetName || a.planet2 === planetName);
             if (relevant.length === 0) {
               editor.replaceSelection(`No significant aspects for ${planetName} currently.`);
@@ -1634,7 +2420,7 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
         `${aspectName} Aspects`,
         "Aspects",
         (editor) => {
-          this.getEffectiveAspects().then((aspects) => {
+          return this.getEffectiveAspects().then((aspects) => {
             const relevant = aspects.filter((a) => a.aspectName === aspectName);
             if (relevant.length === 0) {
               editor.replaceSelection(`No ${aspectName} aspects currently.`);
@@ -1647,59 +2433,131 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
     }
     this.addToggleable("cast-hexagram", "Cast Hexagram (insert at cursor)", "Oracle", (editor) => {
       if (!this.settings.techniques.hexagram) {
-        new import_obsidian4.Notice('Enable "Hexagram" in the Techniques settings tab first.');
+        new import_obsidian5.Notice('Enable "Hexagram" in the Techniques settings tab first.');
         return;
       }
-      this.getDailyHexagram().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "hexagram", err));
+      return this.getDailyHexagram().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "hexagram", err));
     });
-    this.addToggleable("open-hexagram-modal", "Hexagram Oracle (modal \u2014 cast / manual / day)", "Oracle", (editor) => {
+    this.addToggleable("open-hexagram-modal", "I Ching Oracle (modal \u2014 cast / manual / day)", "Oracle", (editor) => {
       if (!this.settings.techniques.hexagram) {
-        new import_obsidian4.Notice('Enable "Hexagram" in the Techniques settings tab first.');
+        new import_obsidian5.Notice('Enable "Hexagram" in the Techniques settings tab first.');
         return;
       }
       new HexagramModal(this.app, this, editor).open();
     });
-    this.addToggleable("todays-ki", "Today's 9 Star Ki", "Techniques", (editor) => {
-      if (!this.settings.techniques.ki) {
-        new import_obsidian4.Notice('Enable "Ki" in the Techniques settings tab first.');
+    this.addToggleable("ask-iching-oracle", "Ask the I Ching Oracle", "Oracle", (editor) => {
+      if (!this.settings.techniques.hexagram) {
+        new import_obsidian5.Notice('Enable "I Ching Hexagram" in the Techniques settings tab first.');
         return;
       }
-      editor.replaceSelection(this.getTodaysKi());
+      const selection = editor.getSelection().trim();
+      new AskOracleModal(this.app, this, editor, selection).open();
+    });
+    this.addToggleable("plum-blossom", "Use Plum Blossom Technique", "Oracle", (editor) => {
+      if (!this.settings.techniques.hexagram) {
+        new import_obsidian5.Notice('Enable "I Ching Hexagram" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getPlumBlossomHexagram().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "plum blossom", err));
+    });
+    this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor) => {
+      if (!this.settings.techniques.hexagram)
+        return;
+      const sel = editor.getSelection().trim();
+      if (!sel)
+        return;
+      menu.addItem((item) => item.setTitle("Ask the I Ching Oracle").setIcon("sparkles").onClick(() => new AskOracleModal(this.app, this, editor, sel).open()));
+    }));
+    this.addToggleable("todays-ki", "Today's 9 Star Ki", "Techniques", (editor) => {
+      if (!this.settings.techniques.ki) {
+        new import_obsidian5.Notice('Enable "Ki" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getTodaysKi().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "Ki", err));
     });
     this.addToggleable("natal-ki", "Natal 9 Star Ki (selected chart / birth date)", "Techniques", (editor) => {
       if (!this.settings.techniques.ki) {
-        new import_obsidian4.Notice('Enable "Ki" in the Techniques settings tab first.');
+        new import_obsidian5.Notice('Enable "Ki" in the Techniques settings tab first.');
         return;
       }
-      this.getNatalKi().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "natal Ki", err));
+      return this.getNatalKi().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "natal Ki", err));
     });
     this.addToggleable("midpoint-transits", "Midpoint Transits (selected chart)", "Techniques", (editor) => {
       if (!this.settings.techniques.midpoints) {
-        new import_obsidian4.Notice('Enable "Midpoints" in the Techniques settings tab first.');
+        new import_obsidian5.Notice('Enable "Midpoints" in the Techniques settings tab first.');
         return;
       }
-      this.getMidpointTransits().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "midpoint transits", err));
+      return this.getMidpointTransits().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "midpoint transits", err));
     });
     this.addToggleable("next-eclipse", "Next Eclipse", "Techniques", (editor) => {
       if (!this.settings.techniques.eclipses) {
-        new import_obsidian4.Notice('Enable "Eclipses" in the Techniques settings tab first.');
+        new import_obsidian5.Notice('Enable "Eclipses" in the Techniques settings tab first.');
         return;
       }
-      this.getNextEclipse().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "next eclipse", err));
+      return this.getNextEclipse().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "next eclipse", err));
     });
     this.addToggleable("dashas", "Vimshottari Dashas (selected chart)", "Techniques", (editor) => {
       if (!this.settings.techniques.dashas) {
-        new import_obsidian4.Notice('Enable "Dashas" in the Techniques settings tab first.');
+        new import_obsidian5.Notice('Enable "Dashas" in the Techniques settings tab first.');
         return;
       }
-      this.getDashas().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "dashas", err));
+      return this.getDashas().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "dashas", err));
+    });
+    this.addToggleable("profections", "Profections (selected chart)", "Techniques", (editor) => {
+      if (!this.settings.techniques.profections) {
+        new import_obsidian5.Notice('Enable "Profections" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getProfections().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "profections", err));
+    });
+    this.addToggleable("zodiacal-releasing", "Zodiacal Releasing (selected chart)", "Techniques", (editor) => {
+      if (!this.settings.techniques.zodiacalReleasing) {
+        new import_obsidian5.Notice('Enable "Zodiacal Releasing" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getZodiacalReleasing().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "zodiacal releasing", err));
+    });
+    this.addToggleable("lots", "Lots \u2014 Fortune & Spirit (selected chart)", "Techniques", (editor) => {
+      if (!this.settings.techniques.lots) {
+        new import_obsidian5.Notice('Enable "Lots" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getLots().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "lots", err));
+    });
+    this.addToggleable("planetary-stations", "Planetary Stations (this month)", "Techniques", (editor) => {
+      if (!this.settings.techniques.stations) {
+        new import_obsidian5.Notice('Enable "Stations" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getPlanetaryStations().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "stations", err));
+    });
+    this.addToggleable("planetary-ingresses", "Planetary Ingresses (this month)", "Techniques", (editor) => {
+      if (!this.settings.techniques.ingresses) {
+        new import_obsidian5.Notice('Enable "Ingresses" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getPlanetaryIngresses().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "ingresses", err));
+    });
+    this.addToggleable("voc-moons", "Void of Course Moons (this month)", "Techniques", (editor) => {
+      if (!this.settings.techniques.voc) {
+        new import_obsidian5.Notice('Enable "Void of Course Moons" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getVoidOfCourseMoons().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "void of course moons", err));
+    });
+    this.addToggleable("personal-transits", "Transits to Personal Planets (selected chart)", "Techniques", (editor) => {
+      if (!this.settings.techniques.personalTransits) {
+        new import_obsidian5.Notice('Enable "Transits to Personal Planets" in the Techniques settings tab first.');
+        return;
+      }
+      return this.getPersonalTransits().then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "personal transits", err));
     });
     this.addToggleable("plot-cycle", "Plot Planetary Cycle (modal)", "Cycles", (editor) => {
       new CycleModal(this.app, this, editor).open();
     });
     this.addToggleable("knowledge-search", "Knowledge Search", "Knowledge", (editor) => {
       if (!this.knowledge.isConfigured()) {
-        new import_obsidian4.Notice("Configure a knowledge backend in settings first.");
+        new import_obsidian5.Notice("Configure a knowledge backend in settings first.");
         return;
       }
       new KnowledgeSearchModal(this.app, this, editor).open();
@@ -1707,51 +2565,51 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
     this.addToggleable("interpret-selection", "Interpret Selected Placement (knowledge only)", "Knowledge", (editor) => {
       const selection = editor.getSelection().trim() || editor.getLine(editor.getCursor().line).trim();
       if (!selection) {
-        new import_obsidian4.Notice('Select a placement first (e.g. "Mars Capricorn 15\u02DA" or "\u2642 \u2651").');
+        new import_obsidian5.Notice('Select a placement first (e.g. "Mars Capricorn 15\u02DA" or "\u2642 \u2651").');
         return;
       }
-      this.interpretPlacement(selection).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "interpretation", err));
+      return this.interpretPlacement(selection).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "interpretation", err));
     });
     this.addToggleable("chart-reading", "Insert Chart Reading (LLM)", "Synthesis", (editor) => {
       if (!this.settings.defaultChart) {
-        new import_obsidian4.Notice("Pick a default chart in Natal Chart settings first.");
+        new import_obsidian5.Notice("Pick a default chart in Natal Chart settings first.");
         return;
       }
       if (!this.llm.isConfigured()) {
-        new import_obsidian4.Notice("Configure an LLM provider in the LLM settings tab first.");
+        new import_obsidian5.Notice("Configure an LLM provider in the LLM settings tab first.");
         return;
       }
       const file = this.app.workspace.getActiveFile();
-      this.chartReading(this.settings.defaultChart, file == null ? void 0 : file.path).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "chart reading", err));
+      return this.chartReading(this.settings.defaultChart, file == null ? void 0 : file.path).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "chart reading", err));
     });
     this.addToggleable("discover-patterns", "Discover Patterns for Default Chart (LLM)", "Synthesis", (editor) => {
       if (!this.settings.defaultChart) {
-        new import_obsidian4.Notice("Pick a default chart in Natal Chart settings first.");
+        new import_obsidian5.Notice("Pick a default chart in Natal Chart settings first.");
         return;
       }
       if (!this.llm.isConfigured()) {
-        new import_obsidian4.Notice("Configure an LLM provider in the LLM settings tab first.");
+        new import_obsidian5.Notice("Configure an LLM provider in the LLM settings tab first.");
         return;
       }
       const file = this.app.workspace.getActiveFile();
-      this.discoverPatterns(this.settings.defaultChart, file == null ? void 0 : file.path).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "discover", err));
+      return this.discoverPatterns(this.settings.defaultChart, file == null ? void 0 : file.path).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "discover", err));
     });
     this.addToggleable("interpret-selection-llm", "Interpret Selected Placement (LLM + knowledge)", "Synthesis", (editor) => {
       const selection = editor.getSelection().trim() || editor.getLine(editor.getCursor().line).trim();
       if (!selection) {
-        new import_obsidian4.Notice("Select a placement first.");
+        new import_obsidian5.Notice("Select a placement first.");
         return;
       }
       if (!this.llm.isConfigured()) {
-        new import_obsidian4.Notice("Configure an LLM provider in the LLM settings tab first.");
+        new import_obsidian5.Notice("Configure an LLM provider in the LLM settings tab first.");
         return;
       }
       const file = this.app.workspace.getActiveFile();
-      this.interpretPlacementLLM(selection, file == null ? void 0 : file.path).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "LLM interpretation", err));
+      return this.interpretPlacementLLM(selection, file == null ? void 0 : file.path).then((text) => editor.replaceSelection(text)).catch((err) => this.handleError(editor, "LLM interpretation", err));
     });
     this.addToggleable("cycle-crossings-default", "Cycle Crossings to Default Chart (next 6 months)", "Cycles", (editor) => {
       if (!this.settings.defaultChart) {
-        new import_obsidian4.Notice("Pick a default chart in Natal Chart settings first.");
+        new import_obsidian5.Notice("Pick a default chart in Natal Chart settings first.");
         return;
       }
       new CycleModal(this.app, this, editor, { quickCrossings: true }).open();
@@ -1759,6 +2617,8 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
     this.registerCustomCommands();
   }
   onunload() {
+    if (this.skyRefreshTimer !== null)
+      window.clearTimeout(this.skyRefreshTimer);
     try {
       delete window.ObsidianMoon;
       delete window.MoonPhasePlugin;
@@ -1790,14 +2650,15 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
       name,
       group,
       registered: !disabled,
-      runner: (editor) => {
-        editorCallback(editor);
-        return "";
-      }
+      // Callbacks return their promise so a custom command can wait
+      // for one step's text to land before starting the next.
+      runner: (editor) => editorCallback(editor)
     });
     if (disabled)
       return;
-    this.addCommand({ id, name, editorCallback });
+    this.addCommand({ id, name, editorCallback: (editor) => {
+      void editorCallback(editor);
+    } });
   }
   /** Register all user-defined custom commands at load time.
    * A custom command runs its steps in sequence via the standard Obsidian
@@ -1825,7 +2686,7 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
 `);
                 continue;
               }
-              await Promise.resolve(entry.runner(editor));
+              await entry.runner(editor);
               const sep = cmd.separator || "\n\n";
               if (sep)
                 editor.replaceSelection(sep);
@@ -1864,12 +2725,41 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
   }
   async saveSettings() {
     await this.saveData(this.settings);
+    this.refreshSkyViews();
+  }
+  /* ── Sky sidebar ── */
+  /** Reveal the sky sidebar, opening it in the right sidebar if it isn't open yet. */
+  async activateSkyView() {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(SKY_VIEW_TYPE)[0];
+    if (!leaf) {
+      const right = workspace.getRightLeaf(false);
+      if (!right)
+        return;
+      leaf = right;
+      await leaf.setViewState({ type: SKY_VIEW_TYPE, active: true });
+    }
+    workspace.revealLeaf(leaf);
+  }
+  /** Re-fetch every open sky sidebar after a settings change. Debounced,
+   * because text settings save on every keystroke. */
+  refreshSkyViews() {
+    if (this.skyRefreshTimer !== null)
+      window.clearTimeout(this.skyRefreshTimer);
+    this.skyRefreshTimer = window.setTimeout(() => {
+      this.skyRefreshTimer = null;
+      for (const leaf of this.app.workspace.getLeavesOfType(SKY_VIEW_TYPE)) {
+        const view = leaf.view;
+        if (view instanceof MoonSkyView)
+          void view.refresh();
+      }
+    }, 400);
   }
   /* ── HTTP via requestUrl (no CORS preflight from app:// origin) ── */
   async req(path, opts) {
     var _a, _b;
     const url = joinUrl(this.settings.serverUrl, path);
-    const res = await (0, import_obsidian4.requestUrl)({
+    const res = await (0, import_obsidian5.requestUrl)({
       url,
       method: (_a = opts == null ? void 0 : opts.method) != null ? _a : "GET",
       contentType: (opts == null ? void 0 : opts.body) ? "application/json" : void 0,
@@ -1925,21 +2815,44 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
     return (await this.getAspectsData()).aspects;
   }
   /* ── Techniques ── */
-  /** Pure-TS: today's 9 Star Ki sequence. */
-  getTodaysKi() {
-    return formatKiReport(calculateKi(new Date()));
+  /** Today's 9 Star Ki sequence. */
+  async getTodaysKi() {
+    return formatKiReport(await this.currentKi());
   }
-  /** Pure-TS: natal Ki + personal cycle for the day. Uses settings.birthDate
-   * (falls back to fetching the selected chart's birth date from Helios). */
+  /** Ki for this moment. The Ki year and month turn at solar terms, so the
+   * Sun's position decides them; if the server can't be reached we fall
+   * back to the fixed calendar boundaries (and the report says so). */
+  async currentKi(now = new Date()) {
+    try {
+      const data = await this.req("/planets-now");
+      const sun = data.planets.find((p) => p.name === "Sun");
+      const lon = sun ? typeof sun.longitude === "number" ? sun.longitude : longitudeFromSign(sun.sign, sun.degreeInSign) : null;
+      if (lon !== null)
+        return calculateKiExact(now, lon);
+    } catch (err) {
+      console.warn("obsidian-moon: Sun position unavailable, using calendar Ki boundaries", err);
+    }
+    return calculateKi(now);
+  }
+  /** Natal Ki + personal cycle for the day. Uses settings.birthDate (falls
+   * back to the default chart's birth date). When the default chart is the
+   * same birth, its natal Sun gives the exact Ki — which matters for anyone
+   * born on a day a Ki month or year turns. */
   async getNatalKi() {
-    const birthIso = this.settings.birthDate || await this.fetchChartBirthDate();
+    var _a, _b, _c;
+    const chart = this.settings.defaultChart ? await this.getNatalChart().catch(() => null) : null;
+    const chartDate = (_b = (_a = chart == null ? void 0 : chart.birthData) == null ? void 0 : _a.date) != null ? _b : "";
+    const birthIso = this.settings.birthDate || chartDate;
     if (!birthIso) {
       throw new Error("Set Birth Date in settings, or pick a saved chart that has one.");
     }
     const [y, m, d] = birthIso.split("-").map(Number);
     const birth = new Date(y, m - 1, d);
-    const natal = calculateKi(birth);
-    const cycle = calculatePersonalCycle(natal.yearKi, new Date());
+    const natalSun = chartDate === birthIso ? (_c = chart == null ? void 0 : chart.planets) == null ? void 0 : _c.find((p) => p.name === "Sun") : void 0;
+    const natalSunLon = natalSun ? longitudeFromSign(natalSun.sign, natalSun.degreeInSign) : null;
+    const natal = natalSunLon !== null ? calculateKiExact(birth, natalSunLon) : calculateKi(birth);
+    const now = new Date();
+    const cycle = calculatePersonalCycle(natal.yearKi, now, await this.currentKi(now));
     return [
       `# Natal 9 Star Ki \u2014 born ${birthIso}`,
       "",
@@ -1954,22 +2867,27 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
    * also includes the configured hexagram source's interpretation chunks
    * (defaults to "Gnostic Book of Changes" by James DeKorne / Michael Servetus). */
   async getDailyHexagram() {
-    const cast = castHexagram();
+    return this.hexagramMarkdown(castHexagram());
+  }
+  /** Plum Blossom (Mei Hua Yi Shu) — derive a hexagram from the current
+   * moment instead of casting coins. Year+month+day for the upper trigram,
+   * year+month+day+hour for the lower + the (single) changing line. */
+  async getPlumBlossomHexagram(date = new Date()) {
+    return this.hexagramMarkdown(dayHexagram(date, "plum-blossom"));
+  }
+  async hexagramMarkdown(cast) {
     const base = formatCast(cast);
-    if (!this.knowledge.isConfigured() || !HEXAGRAM_SOURCE) {
+    if (!this.knowledge.isConfigured() || !HEXAGRAM_SOURCE)
       return base;
-    }
     try {
       const sourceTitle = HEXAGRAM_SOURCE;
       const primary = await this.lookupHexagramText(cast.primary.number, cast.primary.name, sourceTitle);
       const relating = cast.relating ? await this.lookupHexagramText(cast.relating.number, cast.relating.name, sourceTitle) : null;
       const sections = [base];
-      if (primary) {
+      if (primary)
         sections.push("", `## From ${sourceTitle} \u2014 Hexagram ${cast.primary.number}`, "", primary);
-      }
-      if (relating) {
+      if (relating)
         sections.push("", `## From ${sourceTitle} \u2014 Relating: Hexagram ${cast.relating.number}`, "", relating);
-      }
       return sections.join("\n");
     } catch (err) {
       console.warn("obsidian-moon: hexagram knowledge lookup failed", err);
@@ -2044,8 +2962,7 @@ var MoonPlugin = class extends import_obsidian4.Plugin {
     if (!first)
       return `No eclipses in the next ${this.settings.eclipseLookaheadMonths} months.`;
     const where = first.sign && first.degreeInSign ? ` at ${first.degreeInSign}\u02DA ${first.sign}` : "";
-    const when = first.time ? `${first.date} ${first.time}` : first.date;
-    return `Next eclipse: ${first.type} on ${when}${where}.`;
+    return `Next eclipse: ${first.type} on ${eclipseTimeLabel(first)}${where}.`;
   }
   /* ── Knowledge ── */
   /** Free-text knowledge search across the configured backend. */
@@ -2130,6 +3047,37 @@ ${formatChunks(chunks, text).split("\n").slice(1).join("\n")}`;
     });
     return body;
   }
+  /** Run a fresh I Ching cast against a question and ask the LLM to reflect
+   * it back contemplatively. Returns the LLM body; the cast itself is
+   * passed back through `castOut` for callers that want to render both. */
+  async askOracle(question, opts) {
+    var _a, _b;
+    const cast = castHexagram();
+    if (opts == null ? void 0 : opts.castOut)
+      opts.castOut.cast = cast;
+    if (!this.llm.isConfigured()) {
+      return "_(Configure an LLM provider in Settings \u2192 LLM to see an interpretation.)_";
+    }
+    const body = await synthesizeAskOracle(this.synthDeps(), {
+      question,
+      primary: cast.primary,
+      relating: cast.relating,
+      changingLines: cast.changingLines
+    });
+    await this.saveMemory({
+      chart: this.settings.defaultChart,
+      kind: "ask-oracle",
+      sourceNote: opts == null ? void 0 : opts.sourceNote,
+      question,
+      cast: {
+        primary: cast.primary.number,
+        relating: (_b = (_a = cast.relating) == null ? void 0 : _a.number) != null ? _b : null,
+        changingLines: cast.changingLines
+      },
+      body
+    });
+    return body;
+  }
   async saveMemory(record) {
     if (!this.settings.llm.memoryFolder)
       return;
@@ -2162,24 +3110,280 @@ ${formatChunks(chunks, text).split("\n").slice(1).join("\n")}`;
     const name = (chartName != null ? chartName : this.settings.defaultChart).trim();
     if (!name)
       throw new Error("Pick a saved chart in Natal Chart settings first.");
-    const data = await this.req(
-      `/dashas/${encodeURIComponent(name)}?levels=${levels}`
-    );
+    const data = await this.req(`/dashas/${encodeURIComponent(name)}?levels=${levels}`);
     const rows = (_a = data == null ? void 0 : data.dashas) != null ? _a : [];
     if (rows.length === 0)
       return `No dasha data for ${name}.`;
-    return [`# Vimshottari dashas for ${name}`, "", ...rows.map((r) => `- **${r.planet}** ${r.start} \u2192 ${r.end}`)].join("\n");
-  }
-  async fetchChartBirthDate() {
-    var _a, _b;
-    if (!this.settings.defaultChart)
-      return "";
-    try {
-      const chart = await this.getNatalChart();
-      return (_b = (_a = chart == null ? void 0 : chart.birthData) == null ? void 0 : _a.date) != null ? _b : "";
-    } catch (e) {
-      return "";
+    const today = new Date().toISOString().slice(0, 10);
+    const lines = [`# Vimshottari dashas for ${name}`, ""];
+    if (data.ayanamsa) {
+      lines.push(`*Sidereal Moon, ${data.ayanamsa.mode} ayanamsa (${data.ayanamsa.value.toFixed(2)}\xB0).*`, "");
+    } else {
+      lines.push("> \u26A0\uFE0F This Sweph-server counts dashas from the tropical Moon, so these periods are wrong. Update Sweph-server to get sidereal (Lahiri) dashas.", "");
     }
+    lines.push(...rows.map((r) => `- **${r.planet}** ${r.start} \u2192 ${r.end}${r.start <= today && today < r.end ? " \u2190 now" : ""}`));
+    return lines.join("\n");
+  }
+  /** Helios: annual profections for a stored chart. */
+  async getProfections(chartName) {
+    const name = (chartName != null ? chartName : this.settings.defaultChart).trim();
+    if (!name)
+      throw new Error("Pick a saved chart in Natal Chart settings first.");
+    const data = await this.req(`/profections/${encodeURIComponent(name)}`);
+    const p = data == null ? void 0 : data.profection;
+    if (!p)
+      return `No profection data for ${name}.`;
+    const lon = data.lordOfYearNatal;
+    const lonLine = lon ? ` (natal in ${lon.sign}, house ${lon.house})` : "";
+    const lines = [
+      `# Profections \u2014 ${name}${data.currentAge !== void 0 ? ` (age ${data.currentAge})` : ""}`,
+      "",
+      `- **Activated house**: ${p.activatedHouse} (${p.profectedSign})`,
+      `- **Lord of the year**: ${p.lordOfYear}${lonLine}`
+    ];
+    if (p.yearType)
+      lines.push(`- **Year type**: ${p.yearType.type} \u2014 ${p.yearType.theme}`);
+    if (p.houseTheme)
+      lines.push(`- **House theme**: ${p.houseTheme}`);
+    return lines.join("\n");
+  }
+  /** Helios: Zodiacal Releasing L1/L2 from Lot of Spirit (default) or Fortune. */
+  async getZodiacalReleasing(chartName, lot = "spirit") {
+    var _a, _b, _c, _d, _e, _f;
+    const name = (chartName != null ? chartName : this.settings.defaultChart).trim();
+    if (!name)
+      throw new Error("Pick a saved chart in Natal Chart settings first.");
+    const data = await this.req(`/zr/${encodeURIComponent(name)}?lot=${lot}`);
+    const a1 = data == null ? void 0 : data.activePeriod;
+    if (!a1)
+      return `No ZR data for ${name}.`;
+    const pct = a1.percentComplete ? `, ${a1.percentComplete}% complete` : "";
+    const remain = a1.yearsRemaining ? `, ${a1.yearsRemaining}y remaining` : "";
+    const exact = !!(a1.startDate && a1.endDate);
+    const span = exact ? `${a1.startDate.slice(0, 10)} \u2192 ${a1.endDate.slice(0, 10)}` : `age ${a1.startYear}\u2013${a1.endYear}`;
+    const lines = [
+      `# Zodiacal Releasing \u2014 Lot of ${(_b = (_a = data.lot) == null ? void 0 : _a.name) != null ? _b : lot} for ${name}`,
+      "",
+      `- **L1 (${a1.duration}-year period)**: ${a1.sign} / ${a1.ruler} (${span}${pct}${remain})`
+    ];
+    const l2 = (_c = data.l2) == null ? void 0 : _c.activePeriod;
+    if (l2) {
+      const until = l2.endDate ? `, until ${l2.endDate.slice(0, 10)}` : "";
+      const monRem = l2.monthsRemaining ? `, ${l2.monthsRemaining}mo remaining` : "";
+      const peak = exact && ((_d = data.l2) == null ? void 0 : _d.isPeakPeriod) ? " \u2B50 peak" : "";
+      lines.push(`- **L2 sub-period**: ${l2.sign} / ${l2.ruler}${peak}${until}${monRem}`);
+    }
+    if ((_e = data.l2) == null ? void 0 : _e.isLoosingBond)
+      lines.push("- \u26A0\uFE0F **Loosing of the Bond** in progress.");
+    else if (((_f = data.l2) == null ? void 0 : _f.loosingAt) && data.l2.loosingAt.slice(0, 10) > new Date().toISOString().slice(0, 10)) {
+      lines.push(`- Loosing of the Bond on ${data.l2.loosingAt.slice(0, 10)}.`);
+    }
+    if (!exact) {
+      lines.push("", "> \u26A0\uFE0F This Sweph-server counts these periods in calendar years, not the 360-day years of the tradition, so the dates run late. Update Sweph-server for exact periods.");
+    }
+    return lines.join("\n");
+  }
+  /** Helios: Hellenistic Lots (Fortune + Spirit) read off the stored chart. */
+  async getLots(chartName) {
+    var _a, _b;
+    const name = (chartName != null ? chartName : this.settings.defaultChart).trim();
+    if (!name)
+      throw new Error("Pick a saved chart in Natal Chart settings first.");
+    const data = await this.req(`/chart/${encodeURIComponent(name)}`);
+    const f = (_a = data == null ? void 0 : data.lots) == null ? void 0 : _a.fortune;
+    const s = (_b = data == null ? void 0 : data.lots) == null ? void 0 : _b.spirit;
+    if (!f || !s)
+      return `No lots data for ${name}.`;
+    return [
+      `# Lots \u2014 ${name}`,
+      "",
+      `- **Fortune**: ${f.degreeInSign}\xB0 ${f.sign} (ruler: ${f.ruler})`,
+      `- **Spirit**: ${s.degreeInSign}\xB0 ${s.sign} (ruler: ${s.ruler})`
+    ].join("\n");
+  }
+  /** Helios: upcoming retrograde / direct stations in a window. */
+  async getPlanetaryStations(timeframe = "month") {
+    var _a;
+    const data = await this.req(
+      `/planetary-stations?timeframe=${timeframe}`
+    );
+    const rows = (_a = data == null ? void 0 : data.stations) != null ? _a : [];
+    if (rows.length === 0)
+      return `No planetary stations this ${timeframe}.`;
+    return [`# Planetary stations (this ${timeframe})`, "", ...rows.map((r) => `- **${r.planet}** ${r.type} on ${eventTimeLabel(r, "UTC")} \u2014 ${r.degreeInSign}\xB0 ${r.sign}`)].join("\n");
+  }
+  /** Helios: upcoming sign changes in a window. */
+  async getPlanetaryIngresses(timeframe = "month") {
+    var _a;
+    const data = await this.req(
+      `/planetary-ingresses?timeframe=${timeframe}`
+    );
+    const rows = (_a = data == null ? void 0 : data.ingresses) != null ? _a : [];
+    if (rows.length === 0)
+      return `No planetary ingresses this ${timeframe}.`;
+    return [`# Planetary ingresses (this ${timeframe})`, "", ...rows.map((r) => `- **${r.planet}**: ${r.fromSign} \u2192 ${r.toSign} on ${eventTimeLabel(r, "UTC")}`)].join("\n");
+  }
+  /** Helios: void-of-course moon periods in a window. */
+  async getVoidOfCourseMoons(timeframe = "month") {
+    var _a;
+    const data = await this.req(
+      `/void-of-course-moons?timeframe=${timeframe}`
+    );
+    const rows = (_a = data == null ? void 0 : data.voidOfCourseMoons) != null ? _a : [];
+    if (rows.length === 0)
+      return `No void-of-course moons this ${timeframe}.`;
+    const lines = [`# Void of Course Moons (this ${timeframe})`, ""];
+    if (rows.some((r) => !r.startUtc)) {
+      lines.push("> \u26A0\uFE0F This Sweph-server predates the void-of-course fix; these periods are not reliable. Update Sweph-server.", "");
+    }
+    lines.push(...rows.map((r) => {
+      const start = r.startUtc ? formatLocalTime(r.startUtc) : `${r.start} UTC`;
+      const end = r.endUtc ? formatLocalTime(r.endUtc) : `${r.end} UTC`;
+      const signs = r.newSign ? `${r.previousSign}\u2192${r.newSign}` : r.previousSign;
+      return `- ${start} \u2192 ${end} (${r.duration}) \u2014 ${signs}; last aspect: ${r.lastAspect}`;
+    }));
+    return lines.join("\n");
+  }
+  /** Helios: current transits filtered to natal personal planets (Sun/Moon/Mercury/Venus/Mars). */
+  async getPersonalTransits(chartName) {
+    var _a;
+    const name = (chartName != null ? chartName : this.settings.defaultChart).trim();
+    if (!name)
+      throw new Error("Pick a saved chart in Natal Chart settings first.");
+    const data = await this.req(`/transits/${encodeURIComponent(name)}/now?major=true&orb=3`);
+    const PERSONAL = /* @__PURE__ */ new Set(["Sun", "Moon", "Mercury", "Venus", "Mars"]);
+    const rows = ((_a = data == null ? void 0 : data.transits) != null ? _a : []).filter((t) => {
+      var _a2;
+      return PERSONAL.has((_a2 = t.natal) == null ? void 0 : _a2.planet);
+    });
+    if (rows.length === 0)
+      return `No major transits to personal planets for ${name} right now.`;
+    return [`# Transits to personal planets \u2014 ${name}`, "", ...rows.map((t) => {
+      var _a2, _b;
+      const sym = (_a2 = t.symbol) != null ? _a2 : t.aspect;
+      const phase = (_b = t.phase) != null ? _b : t.isExact ? "within 1\xB0" : "transiting";
+      return `- ${t.transit.planet} ${sym} natal ${t.natal.planet} (orb ${t.orb}\xB0, ${phase})`;
+    })].join("\n");
+  }
+  /** Everything the sky sidebar shows, fetched in one pass. Each part is
+   * fetched independently: a part that fails is left out and its message is
+   * recorded under `errors`, so one bad endpoint never blanks the panel. */
+  async getSkySnapshot(now = new Date()) {
+    const snap = { fetchedAt: now.getTime(), chartName: this.settings.defaultChart, errors: {} };
+    const hidden = new Set(this.settings.sidebar.hiddenSections);
+    const part = async (key, wanted, run, store) => {
+      var _a;
+      if (!wanted)
+        return;
+      try {
+        store(await run());
+      } catch (err) {
+        snap.errors[key] = (_a = err == null ? void 0 : err.message) != null ? _a : String(err);
+      }
+    };
+    const day = (offset) => {
+      const d = new Date(now);
+      d.setDate(d.getDate() + offset);
+      return isoDate2(d);
+    };
+    const ahead = Math.max(1, this.settings.sidebar.upcomingDays || 30);
+    const wantMoon = !hidden.has("moon");
+    const wantUpcoming = !hidden.has("upcoming");
+    await Promise.all([
+      // The Sun's position also sets the Ki, so planets are always fetched.
+      part("planets", true, () => this.req("/planets-now"), (data) => {
+        snap.planets = data.planets;
+        const sun = data.planets.find((p) => p.name === "Sun");
+        const lon = sun ? typeof sun.longitude === "number" ? sun.longitude : longitudeFromSign(sun.sign, sun.degreeInSign) : null;
+        snap.ki = lon !== null ? calculateKiExact(now, lon) : calculateKi(now);
+      }),
+      part("moon", wantMoon, () => this.getMoonData(), (v) => {
+        snap.moon = v;
+      }),
+      part("nextPhase", wantMoon, () => this.getNextMajorPhase(now), (v) => {
+        snap.nextPhase = v != null ? v : void 0;
+      }),
+      part(
+        "voc",
+        wantMoon,
+        () => this.req(
+          `/void-of-course-moons?start=${day(-1)}&end=${day(4)}`
+        ),
+        (v) => {
+          var _a;
+          snap.voc = (_a = v == null ? void 0 : v.voidOfCourseMoons) != null ? _a : [];
+        }
+      ),
+      part("aspects", !hidden.has("aspects"), () => this.getAspectsData(), (v) => {
+        snap.aspects = v.aspects;
+      }),
+      part(
+        "transits",
+        !hidden.has("transits") && !!this.settings.defaultChart,
+        () => this.getNatalTransits(),
+        (v) => {
+          snap.transits = v.transits;
+        }
+      ),
+      part(
+        "stations",
+        wantUpcoming,
+        () => this.req(
+          `/planetary-stations?start=${day(0)}&end=${day(ahead)}`
+        ),
+        (v) => {
+          var _a;
+          snap.stations = (_a = v == null ? void 0 : v.stations) != null ? _a : [];
+        }
+      ),
+      part(
+        "ingresses",
+        wantUpcoming,
+        () => this.req(
+          `/planetary-ingresses?start=${day(0)}&end=${day(ahead)}`
+        ),
+        (v) => {
+          var _a;
+          snap.ingresses = ((_a = v == null ? void 0 : v.ingresses) != null ? _a : []).filter((i) => i.planet !== "Moon");
+        }
+      ),
+      part(
+        "eclipses",
+        wantUpcoming,
+        () => this.req(
+          `/eclipses?start=${day(0)}&end=${day(ahead)}`
+        ),
+        (v) => {
+          var _a;
+          snap.eclipses = (_a = v == null ? void 0 : v.eclipses) != null ? _a : [];
+        }
+      )
+    ]);
+    if (!snap.ki)
+      snap.ki = calculateKi(now);
+    if (!hidden.has("hexagram"))
+      snap.hexagram = dayHexagram(now, "plum-blossom");
+    return snap;
+  }
+  /** The next exact major phase after `now`: this week's if one is still
+   * ahead, otherwise next week's. */
+  async getNextMajorPhase(now = new Date()) {
+    var _a;
+    const ahead = (phases) => {
+      var _a2;
+      return (_a2 = (phases != null ? phases : []).find((p) => p.utc && Date.parse(p.utc) > now.getTime())) != null ? _a2 : null;
+    };
+    const thisWeek = await this.req("/weekly-major-phase");
+    const found = ahead(thisWeek == null ? void 0 : thisWeek.phases);
+    if (found)
+      return found;
+    if (thisWeek && thisWeek.inWeek === false && thisWeek.utc && Date.parse(thisWeek.utc) > now.getTime()) {
+      return thisWeek;
+    }
+    const next = new Date(now);
+    next.setDate(next.getDate() + 7);
+    const nextWeek = await this.req(`/weekly-major-phase?date=${isoDate2(next)}`);
+    return (_a = ahead(nextWeek == null ? void 0 : nextWeek.phases)) != null ? _a : (nextWeek == null ? void 0 : nextWeek.utc) && Date.parse(nextWeek.utc) > now.getTime() ? nextWeek : null;
   }
   async getWeeklyMajorPhase() {
     var _a, _b;
@@ -2224,7 +3428,7 @@ ${formatChunks(chunks, text).split("\n").slice(1).join("\n")}`;
     editor.replaceSelection(`Error fetching ${what}. Check console for details.`);
   }
 };
-var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
+var MoonSettingTab = class extends import_obsidian5.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.activeTab = "general";
@@ -2307,7 +3511,7 @@ var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
     body.innerHTML = 'For the full picture \u2014 what commands exist, how the Oracle works, Templater snippets, the works \u2014 start with the <a href="https://github.com/PoweredbyPugs/moon-phase#readme" target="_blank">README</a>. Two things to know up front:';
     const list = callout.createEl("ul", { cls: "moon-callout-list" });
     const li1 = list.createEl("li");
-    li1.innerHTML = '<strong>You need an Astrology Server running somewhere.</strong> This plugin is a thin client \u2014 all the actual ephemeris math happens on a separate <a href="https://github.com/PoweredbyPugs/Astrology-Server" target="_blank">Node service</a>. Run <code>docker compose up -d --build</code> from that repo, then point the Server URL below at it. The same server also powers the Stella MCP, if you use that.';
+    li1.innerHTML = '<strong>You need an Astrology Server running somewhere.</strong> This plugin is a thin client \u2014 all the actual ephemeris math happens on a separate <a href="https://github.com/PoweredbyPugs/Astrology-Server" target="_blank">Node service</a>. Run <code>docker compose up -d --build</code> from that repo, then point the Server URL below at it.';
     const li2 = list.createEl("li");
     li2.innerHTML = '<strong>The server needs Swiss Ephemeris data files</strong> in its <code>./ephemeris/</code> folder before it can compute anything. <code>docker compose up</code> sets up the container but does not download the data \u2014 grab the standard archive from <a href="https://www.astro.com/ftp/swisseph/ephe/" target="_blank">astro.com/ftp/swisseph/ephe/</a> (<code>se12000.zip</code> covers 1800\u20132400) and unzip the <code>.se1</code> files into <code>./ephemeris/</code> before starting the container.';
     const btnRow = callout.createDiv({ cls: "moon-callout-btns" });
@@ -2321,26 +3525,26 @@ var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
       cls: "moon-callout-btn moon-callout-btn-secondary",
       attr: { href: "https://github.com/PoweredbyPugs/Astrology-Server", target: "_blank" }
     });
-    new import_obsidian4.Setting(c).setName("Server URL").setDesc("Where the Astrology Server is reachable (e.g. http://baratie:3000 on the tailnet, or http://localhost:3000 locally).").addText((text) => text.setPlaceholder("http://localhost:3000").setValue(this.plugin.settings.serverUrl).onChange(async (value) => {
+    new import_obsidian5.Setting(c).setName("Server URL").setDesc("Where the Astrology Server is reachable \u2014 probably http://localhost:3000 unless you run it on a different host.").addText((text) => text.setPlaceholder("http://localhost:3000").setValue(this.plugin.settings.serverUrl).onChange(async (value) => {
       this.plugin.settings.serverUrl = normalizeBaseUrl(value);
       await this.plugin.saveSettings();
     })).addExtraButton((btn) => btn.setIcon("github").setTooltip("Open Astrology Server on GitHub").onClick(() => window.open("https://github.com/PoweredbyPugs/Astrology-Server", "_blank")));
     const testWrap = c.createDiv({ cls: "moon-test-wrap" });
-    new import_obsidian4.Setting(testWrap).setName("Test server connection").setDesc("Pings /test on the configured server.").addButton((btn) => btn.setButtonText("Test").setCta().onClick(async () => {
+    new import_obsidian5.Setting(testWrap).setName("Test server connection").setDesc("Pings /test on the configured server.").addButton((btn) => btn.setButtonText("Test").setCta().onClick(async () => {
       var _a, _b, _c;
       btn.setDisabled(true).setButtonText("Testing\u2026");
       try {
-        const res = await (0, import_obsidian4.requestUrl)({
+        const res = await (0, import_obsidian5.requestUrl)({
           url: joinUrl(this.plugin.settings.serverUrl, "/test"),
           throw: false
         });
         if (res.status >= 200 && res.status < 300) {
-          new import_obsidian4.Notice(`Server OK: ${(_b = (_a = res.json) == null ? void 0 : _a.status) != null ? _b : "reachable"}`);
+          new import_obsidian5.Notice(`Server OK: ${(_b = (_a = res.json) == null ? void 0 : _a.status) != null ? _b : "reachable"}`);
         } else {
-          new import_obsidian4.Notice(`Server returned ${res.status}`);
+          new import_obsidian5.Notice(`Server returned ${res.status}`);
         }
       } catch (err) {
-        new import_obsidian4.Notice(`Connection failed: ${(_c = err == null ? void 0 : err.message) != null ? _c : err}`);
+        new import_obsidian5.Notice(`Connection failed: ${(_c = err == null ? void 0 : err.message) != null ? _c : err}`);
       } finally {
         btn.setDisabled(false).setButtonText("Test");
       }
@@ -2352,12 +3556,12 @@ var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
       cls: "moon-tab-intro",
       text: 'Track one or more natal charts saved on your Sweph server. The "default" chart is used when a command needs a single chart (Preview transits, Dashas, etc.). All tracked charts are used for cycle-crossings and bulk transit queries.'
     });
-    new import_obsidian4.Setting(c).setName("Tracked charts").setDesc(this.plugin.settings.trackedCharts.length === 0 ? "No charts tracked yet. Pick from the dropdown below." : this.plugin.settings.trackedCharts.map(
+    new import_obsidian5.Setting(c).setName("Tracked charts").setDesc(this.plugin.settings.trackedCharts.length === 0 ? "No charts tracked yet. Pick from the dropdown below." : this.plugin.settings.trackedCharts.map(
       (n) => n === this.plugin.settings.defaultChart ? `\u2605 ${n}` : n
     ).join(" \xB7 "));
     for (const name of this.plugin.settings.trackedCharts) {
       const isDefault = name === this.plugin.settings.defaultChart;
-      const row = new import_obsidian4.Setting(c).setName(`${isDefault ? "\u2605 " : ""}${name}`).setDesc(isDefault ? "Default chart for single-chart commands." : "");
+      const row = new import_obsidian5.Setting(c).setName(`${isDefault ? "\u2605 " : ""}${name}`).setDesc(isDefault ? "Default chart for single-chart commands." : "");
       if (!isDefault) {
         row.addButton((b) => b.setButtonText("Set default").onClick(async () => {
           this.plugin.settings.defaultChart = name;
@@ -2375,7 +3579,7 @@ var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
         this.display();
       }));
     }
-    const pickerSetting = new import_obsidian4.Setting(c).setName("Add a chart").setDesc("Charts saved on the server via /generate-chart.");
+    const pickerSetting = new import_obsidian5.Setting(c).setName("Add a chart").setDesc("Charts saved on the server via /generate-chart.");
     const dropdown = pickerSetting.controlEl.createEl("select", { cls: "dropdown" });
     const addBtn = pickerSetting.controlEl.createEl("button", { text: "Add" });
     const refreshBtn = pickerSetting.controlEl.createEl("button", { text: "Refresh" });
@@ -2388,7 +3592,7 @@ var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
       if (!choice)
         return;
       if (this.plugin.settings.trackedCharts.includes(choice)) {
-        new import_obsidian4.Notice(`Already tracking ${choice}`);
+        new import_obsidian5.Notice(`Already tracking ${choice}`);
         return;
       }
       this.plugin.settings.trackedCharts.push(choice);
@@ -2399,32 +3603,32 @@ var MoonSettingTab = class extends import_obsidian4.PluginSettingTab {
       this.display();
     });
     this.populateChartDropdown(dropdown);
-    new import_obsidian4.Setting(c).setName("Use natal chart for transits").setDesc("When on, the aspect commands return transits aspecting the saved chart's planets (via /transits/:name/now).").addToggle((t) => t.setValue(this.plugin.settings.useNatalChart).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Use natal chart for transits").setDesc("When on, the aspect commands return transits aspecting the saved chart's planets (via /transits/:name/now).").addToggle((t) => t.setValue(this.plugin.settings.useNatalChart).onChange(async (v) => {
       this.plugin.settings.useNatalChart = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Major aspects only").setDesc("Sends ?major=true to /transits/:name/now. Conjunction / Opposition / Trine / Square / Sextile only.").addToggle((t) => t.setValue(this.plugin.settings.majorOnly).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Major aspects only").setDesc("Sends ?major=true to /transits/:name/now. Conjunction / Opposition / Trine / Square / Sextile only.").addToggle((t) => t.setValue(this.plugin.settings.majorOnly).onChange(async (v) => {
       this.plugin.settings.majorOnly = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Natal orb (degrees)").setDesc("Tightness of natal transit aspects. The server applies this to /transits/:name/now.").addSlider((s) => s.setLimits(1, 12, 0.5).setValue(this.plugin.settings.natalOrb).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Natal orb (degrees)").setDesc("Tightness of natal transit aspects. The server applies this to /transits/:name/now.").addSlider((s) => s.setLimits(1, 12, 0.5).setValue(this.plugin.settings.natalOrb).setDynamicTooltip().onChange(async (v) => {
       this.plugin.settings.natalOrb = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).addButton((btn) => btn.setButtonText("Preview transits").setCta().onClick(async () => {
+    new import_obsidian5.Setting(c).addButton((btn) => btn.setButtonText("Preview transits").setCta().onClick(async () => {
       var _a;
       if (!this.plugin.settings.defaultChart) {
-        new import_obsidian4.Notice("Pick a saved chart first.");
+        new import_obsidian5.Notice("Pick a saved chart first.");
         return;
       }
       btn.setDisabled(true).setButtonText("Loading\u2026");
       try {
         const data = await this.plugin.getNatalTransits();
         const lines = filterNatalTransits(data.transits, this.plugin.settings).slice(0, 10).map(formatSkyAspectLine);
-        new import_obsidian4.Notice(`Top transits for ${data.name}:
+        new import_obsidian5.Notice(`Top transits for ${data.name}:
 ${lines.join("\n")}`, 12e3);
       } catch (err) {
-        new import_obsidian4.Notice(`Preview failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
+        new import_obsidian5.Notice(`Preview failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
       } finally {
         btn.setDisabled(false).setButtonText("Preview transits");
       }
@@ -2434,16 +3638,16 @@ ${lines.join("\n")}`, 12e3);
       cls: "moon-tab-intro",
       text: "Fill in birth details and save the chart to your Sweph server. Once saved, it appears in the dropdown above."
     });
-    new import_obsidian4.Setting(c).setName("Chart name").setDesc("A short identifier, e.g. your first name. Used as the URL slug.").addText((t) => t.setPlaceholder("chris").setValue(this.chartDraft.name).onChange((v) => {
+    new import_obsidian5.Setting(c).setName("Chart name").setDesc("A short identifier, e.g. your first name. Used as the URL slug.").addText((t) => t.setPlaceholder("chris").setValue(this.chartDraft.name).onChange((v) => {
       this.chartDraft.name = v.trim();
     }));
-    const dateSetting = new import_obsidian4.Setting(c).setName("Birth date");
+    const dateSetting = new import_obsidian5.Setting(c).setName("Birth date");
     const dateInput = dateSetting.controlEl.createEl("input", { type: "date" });
     dateInput.value = this.chartDraft.date;
     dateInput.addEventListener("change", () => {
       this.chartDraft.date = dateInput.value;
     });
-    const timeSetting = new import_obsidian4.Setting(c).setName("Birth time").setDesc("Local time at the birth location (24h). Accuracy matters most for the Ascendant / houses.");
+    const timeSetting = new import_obsidian5.Setting(c).setName("Birth time").setDesc("Local time at the birth location (24h). Accuracy matters most for the Ascendant / houses.");
     const timeInput = timeSetting.controlEl.createEl("input", { type: "time" });
     timeInput.value = this.chartDraft.time;
     timeInput.step = "60";
@@ -2451,7 +3655,7 @@ ${lines.join("\n")}`, 12e3);
       this.chartDraft.time = timeInput.value;
     });
     const locWrap = c.createDiv({ cls: "moon-loc-wrap" });
-    new import_obsidian4.Setting(locWrap).setName("Location").setDesc("Type a city, then pick a result to auto-fill latitude / longitude.").addText((text) => {
+    new import_obsidian5.Setting(locWrap).setName("Location").setDesc("Type a city, then pick a result to auto-fill latitude / longitude.").addText((text) => {
       text.setPlaceholder("e.g. Orlando, FL").setValue(this.chartDraft.locationName).onChange((value) => {
         if (this.locationSearchTimer)
           window.clearTimeout(this.locationSearchTimer);
@@ -2468,16 +3672,16 @@ ${lines.join("\n")}`, 12e3);
       return text;
     });
     const results = locWrap.createDiv({ cls: "moon-loc-results" });
-    new import_obsidian4.Setting(c).setName("Latitude").setDesc("Decimal degrees, north positive.").addText((t) => t.setPlaceholder("28.5383").setValue(Number.isFinite(this.chartDraft.latitude) ? String(this.chartDraft.latitude) : "").onChange((v) => {
+    new import_obsidian5.Setting(c).setName("Latitude").setDesc("Decimal degrees, north positive.").addText((t) => t.setPlaceholder("28.5383").setValue(Number.isFinite(this.chartDraft.latitude) ? String(this.chartDraft.latitude) : "").onChange((v) => {
       this.chartDraft.latitude = parseFloat(v);
     }));
-    new import_obsidian4.Setting(c).setName("Longitude").setDesc("Decimal degrees, east positive.").addText((t) => t.setPlaceholder("-81.3792").setValue(Number.isFinite(this.chartDraft.longitude) ? String(this.chartDraft.longitude) : "").onChange((v) => {
+    new import_obsidian5.Setting(c).setName("Longitude").setDesc("Decimal degrees, east positive.").addText((t) => t.setPlaceholder("-81.3792").setValue(Number.isFinite(this.chartDraft.longitude) ? String(this.chartDraft.longitude) : "").onChange((v) => {
       this.chartDraft.longitude = parseFloat(v);
     }));
-    new import_obsidian4.Setting(c).setName("Birth timezone").setDesc("IANA timezone of the birth location (e.g. America/New_York).").addText((t) => t.setPlaceholder("America/New_York").setValue(this.chartDraft.timezone).onChange((v) => {
+    new import_obsidian5.Setting(c).setName("Birth timezone").setDesc("IANA timezone of the birth location (e.g. America/New_York).").addText((t) => t.setPlaceholder("America/New_York").setValue(this.chartDraft.timezone).onChange((v) => {
       this.chartDraft.timezone = v.trim();
     }));
-    new import_obsidian4.Setting(c).addButton((btn) => btn.setButtonText("Save chart").setCta().onClick(async () => {
+    new import_obsidian5.Setting(c).addButton((btn) => btn.setButtonText("Save chart").setCta().onClick(async () => {
       var _a;
       btn.setDisabled(true).setButtonText("Saving\u2026");
       try {
@@ -2491,7 +3695,7 @@ ${lines.join("\n")}`, 12e3);
           save: true
         });
         await this.plugin.generateChart(body);
-        new import_obsidian4.Notice(`Saved chart "${body.name}"`);
+        new import_obsidian5.Notice(`Saved chart "${body.name}"`);
         if (!this.plugin.settings.trackedCharts.includes(body.name)) {
           this.plugin.settings.trackedCharts.push(body.name);
         }
@@ -2502,7 +3706,7 @@ ${lines.join("\n")}`, 12e3);
         this.cachedCharts = null;
         this.display();
       } catch (err) {
-        new import_obsidian4.Notice(`Save failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
+        new import_obsidian5.Notice(`Save failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
       } finally {
         btn.setDisabled(false).setButtonText("Save chart");
       }
@@ -2534,7 +3738,7 @@ ${lines.join("\n")}`, 12e3);
     const loading = container.createDiv({ cls: "moon-loc-loading", text: "Searching\u2026" });
     try {
       const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(query)}`;
-      const res = await (0, import_obsidian4.requestUrl)({
+      const res = await (0, import_obsidian5.requestUrl)({
         url,
         headers: { "User-Agent": "obsidian-moon-plugin/1.1 (https://github.com/PoweredbyPugs/moon-phase)" },
         throw: false
@@ -2571,7 +3775,7 @@ ${lines.join("\n")}`, 12e3);
       text: "Toggle which planets appear in position lists and aspect calculations."
     });
     for (const planet of PLANETS) {
-      new import_obsidian4.Setting(c).setName(`${planetGlyph(planet)} ${planet}`).addToggle((t) => t.setValue(this.plugin.settings.planets[planet]).onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName(`${planetGlyph(planet)} ${planet}`).addToggle((t) => t.setValue(this.plugin.settings.planets[planet]).onChange(async (v) => {
         this.plugin.settings.planets[planet] = v;
         await this.plugin.saveSettings();
       }));
@@ -2584,7 +3788,7 @@ ${lines.join("\n")}`, 12e3);
       text: "Toggle which aspect types appear in aspect commands. (Orb for sky-to-sky aspects comes from the server; orb for natal transits is set on the Natal Chart tab.)"
     });
     for (const aspect of ASPECTS) {
-      new import_obsidian4.Setting(c).setName(`${ASPECT_SYMBOLS[aspect]} ${aspect}`).addToggle((t) => t.setValue(this.plugin.settings.aspects[aspect]).onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName(`${ASPECT_SYMBOLS[aspect]} ${aspect}`).addToggle((t) => t.setValue(this.plugin.settings.aspects[aspect]).onChange(async (v) => {
         this.plugin.settings.aspects[aspect] = v;
         await this.plugin.saveSettings();
       }));
@@ -2594,51 +3798,86 @@ ${lines.join("\n")}`, 12e3);
   renderTechniques(c) {
     c.createEl("p", {
       cls: "moon-tab-intro",
-      text: "Toggle additional astrological / divinatory techniques. Disabled techniques are hidden from the command palette. Ki and Hexagram run entirely client-side; midpoints / eclipses / dashas hit the Sweph server."
+      text: "Toggle additional techniques. Disabled techniques are hidden from the command palette. Western timing techniques call the Astrology Server; Eastern and divinatory techniques run client-side."
     });
-    new import_obsidian4.Setting(c).setName("9 Star Ki").setDesc("Today's Ki cascade (year/month/third) and natal Ki personal-cycle commands. Pure-TS, no server call.").addToggle((t) => t.setValue(this.plugin.settings.techniques.ki).onChange(async (v) => {
-      this.plugin.settings.techniques.ki = v;
+    c.createEl("h3", { text: "Western Timing" });
+    new import_obsidian5.Setting(c).setName("Profections").setDesc("Annual profections \u2014 Lord of the Year, activated house, 12-year cycle. Hellenistic timing.").addToggle((t) => t.setValue(this.plugin.settings.techniques.profections).onChange(async (v) => {
+      this.plugin.settings.techniques.profections = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Birth date for natal Ki").setDesc("YYYY-MM-DD. Only used when no saved chart is selected. Optional.").addText((t) => t.setPlaceholder("1986-05-01").setValue(this.plugin.settings.birthDate).onChange(async (v) => {
-      this.plugin.settings.birthDate = v.trim();
+    new import_obsidian5.Setting(c).setName("Zodiacal Releasing").setDesc("L1 and L2 periods from the Lot of Spirit (default) or Fortune. Hellenistic time-lord technique from Vettius Valens.").addToggle((t) => t.setValue(this.plugin.settings.techniques.zodiacalReleasing).onChange(async (v) => {
+      this.plugin.settings.techniques.zodiacalReleasing = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("I Ching Hexagram").setDesc("Three-coin cast \u2192 primary hexagram + relating hexagram (if changing lines). Pure-TS.").addToggle((t) => t.setValue(this.plugin.settings.techniques.hexagram).onChange(async (v) => {
-      this.plugin.settings.techniques.hexagram = v;
-      await this.plugin.saveSettings();
-    }));
-    new import_obsidian4.Setting(c).setName("Midpoints").setDesc("Current transits aspecting natal midpoints (90-degree dial / cosmobiology).").addToggle((t) => t.setValue(this.plugin.settings.techniques.midpoints).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Midpoints").setDesc("Current transits aspecting natal midpoints (90-degree dial / cosmobiology).").addToggle((t) => t.setValue(this.plugin.settings.techniques.midpoints).onChange(async (v) => {
       this.plugin.settings.techniques.midpoints = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Midpoint orb (degrees)").setDesc("Tightness of midpoint-transit aspects. Sent as ?orb=N.").addSlider((s) => s.setLimits(0.5, 5, 0.5).setValue(this.plugin.settings.midpointOrb).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Midpoint orb (degrees)").setDesc("Tightness of midpoint-transit aspects. Sent as ?orb=N.").addSlider((s) => s.setLimits(0.5, 5, 0.5).setValue(this.plugin.settings.midpointOrb).setDynamicTooltip().onChange(async (v) => {
       this.plugin.settings.midpointOrb = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Eclipses").setDesc("Solar and lunar eclipses, with sign + degree.").addToggle((t) => t.setValue(this.plugin.settings.techniques.eclipses).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Eclipses").setDesc("Solar and lunar eclipses, with sign + degree.").addToggle((t) => t.setValue(this.plugin.settings.techniques.eclipses).onChange(async (v) => {
       this.plugin.settings.techniques.eclipses = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Eclipse lookahead (months)").setDesc('How far ahead "Next Eclipse" searches.').addSlider((s) => s.setLimits(1, 24, 1).setValue(this.plugin.settings.eclipseLookaheadMonths).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Eclipse lookahead (months)").setDesc('How far ahead "Next Eclipse" searches.').addSlider((s) => s.setLimits(1, 24, 1).setValue(this.plugin.settings.eclipseLookaheadMonths).setDynamicTooltip().onChange(async (v) => {
       this.plugin.settings.eclipseLookaheadMonths = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Vimshottari Dashas").setDesc("Vedic Vimshottari dasha periods for a saved chart, derived from the natal Moon's nakshatra.").addToggle((t) => t.setValue(this.plugin.settings.techniques.dashas).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Lots (Fortune & Spirit)").setDesc('Hellenistic Lots of Fortune and Spirit \u2014 sect-correct, computed at chart generation. Toggle exposes a "lots" insert command.').addToggle((t) => t.setValue(this.plugin.settings.techniques.lots).onChange(async (v) => {
+      this.plugin.settings.techniques.lots = v;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian5.Setting(c).setName("Planetary Stations").setDesc("Upcoming retrograde / direct stations in the configured window.").addToggle((t) => t.setValue(this.plugin.settings.techniques.stations).onChange(async (v) => {
+      this.plugin.settings.techniques.stations = v;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian5.Setting(c).setName("Planetary Ingresses").setDesc("Upcoming sign changes for each planet \u2014 when something enters a new sign.").addToggle((t) => t.setValue(this.plugin.settings.techniques.ingresses).onChange(async (v) => {
+      this.plugin.settings.techniques.ingresses = v;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian5.Setting(c).setName("Void of Course Moons").setDesc("Moon VOC periods \u2014 start, end, duration, and the last aspect before the Moon leaves the sign.").addToggle((t) => t.setValue(this.plugin.settings.techniques.voc).onChange(async (v) => {
+      this.plugin.settings.techniques.voc = v;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian5.Setting(c).setName("Transits to Personal Planets").setDesc("Current major transits filtered to natal Sun, Moon, Mercury, Venus, and Mars.").addToggle((t) => t.setValue(this.plugin.settings.techniques.personalTransits).onChange(async (v) => {
+      this.plugin.settings.techniques.personalTransits = v;
+      await this.plugin.saveSettings();
+    }));
+    c.createEl("h3", { text: "Eastern" });
+    new import_obsidian5.Setting(c).setName("9 Star Ki").setDesc("Today's Ki cascade (year/month/third) and natal Ki personal-cycle commands. Pure-TS, no server call.").addToggle((t) => t.setValue(this.plugin.settings.techniques.ki).onChange(async (v) => {
+      this.plugin.settings.techniques.ki = v;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian5.Setting(c).setName("Birth date for natal Ki").setDesc("YYYY-MM-DD. Only used when no saved chart is selected. Optional.").addText((t) => t.setPlaceholder("1986-05-01").setValue(this.plugin.settings.birthDate).onChange(async (v) => {
+      this.plugin.settings.birthDate = v.trim();
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian5.Setting(c).setName("Vimshottari Dashas (Vedic)").setDesc("Vedic dasha periods for a saved chart, derived from the natal Moon's nakshatra.").addToggle((t) => t.setValue(this.plugin.settings.techniques.dashas).onChange(async (v) => {
       this.plugin.settings.techniques.dashas = v;
       await this.plugin.saveSettings();
+    }));
+    c.createEl("h3", { text: "Divination" });
+    const hexSetting = new import_obsidian5.Setting(c).setName("I Ching Hexagram").setDesc("Three-coin cast \u2192 primary hexagram + relating hexagram (if changing lines). Pure-TS. Configure cast method and journal folder in the Oracle tab.").addToggle((t) => t.setValue(this.plugin.settings.techniques.hexagram).onChange(async (v) => {
+      this.plugin.settings.techniques.hexagram = v;
+      await this.plugin.saveSettings();
+    }));
+    hexSetting.addExtraButton((btn) => btn.setIcon("settings").setTooltip("Open Oracle tab for I Ching details").onClick(() => {
+      this.activeTab = "oracle";
+      this.display();
     }));
   }
   /* ── Oracle ── */
   renderOracle(c) {
     c.createEl("p", {
       cls: "moon-tab-intro",
-      text: "Divination tools. Currently I Ching via the Hexagram Oracle modal; Tarot is on the roadmap. Interpretations are pulled from the configured source in your knowledge graph (default: the Gnostic Book of Changes by James DeKorne / Michael Servetus \u2014 public-domain at jamesdekorne.com)."
+      text: "Divination tools. Currently I Ching via the I Ching Oracle modal; Tarot is on the roadmap. Interpretations are pulled from the configured source in your knowledge graph (default: the Gnostic Book of Changes by James DeKorne / Michael Servetus \u2014 public-domain at jamesdekorne.com)."
     });
     c.createEl("h3", { text: "I Ching" });
     const sourceCallout = c.createEl("p", { cls: "moon-tab-intro" });
     sourceCallout.innerHTML = `Interpretations come from <strong>The Gnostic Book of Changes</strong> by James DeKorne (Michael Servetus, public-domain \u2014 <a href="https://www.jamesdekorne.com/GBCh/GBC.htm" target="_blank">jamesdekorne.com</a>). The corpus must already be ingested into your knowledge graph for line-by-line drill-down to work.`;
-    new import_obsidian4.Setting(c).setName('"From the day" method').setDesc('How the modal derives a hexagram for "From the day". Plum Blossom uses year+month+day for the trigrams and year+month+day+hour for the changing line (always 1 changing line). YMD hash is a stable daily hexagram with no changing lines.').addDropdown((dd) => {
+    new import_obsidian5.Setting(c).setName('"From the day" method').setDesc('How the modal derives a hexagram for "From the day". Plum Blossom uses year+month+day for the trigrams and year+month+day+hour for the changing line (always 1 changing line). YMD hash is a stable daily hexagram with no changing lines.').addDropdown((dd) => {
       dd.addOption("plum-blossom", "Plum Blossom (year+month+day+hour)");
       dd.addOption("ymd-hash", "YMD hash (stable daily, no changing line)");
       dd.setValue(this.plugin.settings.oracle.dayMethod);
@@ -2657,7 +3896,7 @@ ${lines.join("\n")}`, 12e3);
         await this.plugin.saveSettings();
       }
     );
-    new import_obsidian4.Setting(c).setName("Autosave every cast").setDesc('When on, every cast from the modal is silently saved to the journal folder. When off, you have to click "Save to journal" explicitly.').addToggle((t) => t.setValue(this.plugin.settings.oracle.autosaveCasts).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Autosave every cast").setDesc('When on, every cast from the modal is silently saved to the journal folder. When off, you have to click "Save to journal" explicitly.').addToggle((t) => t.setValue(this.plugin.settings.oracle.autosaveCasts).onChange(async (v) => {
       this.plugin.settings.oracle.autosaveCasts = v;
       await this.plugin.saveSettings();
     }));
@@ -2673,7 +3912,7 @@ ${lines.join("\n")}`, 12e3);
       cls: "moon-tab-intro",
       text: 'Connect to a knowledge graph of astrological interpretations. Currently supports Neo4j with the schema produced by the Stella ingest pipeline (Interpretation nodes with a full-text index). When connected, "Knowledge Search" and "Interpret Selected Placement" commands return grounded snippets from the corpus.'
     });
-    new import_obsidian4.Setting(c).setName("Backend").setDesc('Where to look up interpretations. "Off" disables knowledge commands.').addDropdown((dd) => {
+    new import_obsidian5.Setting(c).setName("Backend").setDesc('Where to look up interpretations. "Off" disables knowledge commands.').addDropdown((dd) => {
       dd.addOption("off", "Off");
       dd.addOption("neo4j", "Neo4j");
       dd.setValue(this.plugin.settings.knowledge.backend);
@@ -2685,22 +3924,22 @@ ${lines.join("\n")}`, 12e3);
       });
     });
     if (this.plugin.settings.knowledge.backend === "neo4j") {
-      new import_obsidian4.Setting(c).setName("Neo4j HTTP URI").setDesc("Neo4j HTTP endpoint (e.g. http://localhost:7474). The plugin talks Cypher over Neo4j's transactional HTTP API \u2014 no native driver dependency.").addText((t) => t.setPlaceholder("http://localhost:7474").setValue(this.plugin.settings.knowledge.neo4jHttpUri).onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName("Neo4j HTTP URI").setDesc("Neo4j HTTP endpoint (e.g. http://localhost:7474). The plugin talks Cypher over Neo4j's transactional HTTP API \u2014 no native driver dependency.").addText((t) => t.setPlaceholder("http://localhost:7474").setValue(this.plugin.settings.knowledge.neo4jHttpUri).onChange(async (v) => {
         this.plugin.settings.knowledge.neo4jHttpUri = v.trim();
         await this.plugin.saveSettings();
         this.plugin.rebuildKnowledgeBackend();
       }));
-      new import_obsidian4.Setting(c).setName("Database").setDesc("Neo4j database name (default: neo4j).").addText((t) => t.setPlaceholder("neo4j").setValue(this.plugin.settings.knowledge.neo4jDatabase).onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName("Database").setDesc("Neo4j database name (default: neo4j).").addText((t) => t.setPlaceholder("neo4j").setValue(this.plugin.settings.knowledge.neo4jDatabase).onChange(async (v) => {
         this.plugin.settings.knowledge.neo4jDatabase = v.trim() || "neo4j";
         await this.plugin.saveSettings();
         this.plugin.rebuildKnowledgeBackend();
       }));
-      new import_obsidian4.Setting(c).setName("Username").addText((t) => t.setPlaceholder("neo4j").setValue(this.plugin.settings.knowledge.neo4jUser).onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName("Username").addText((t) => t.setPlaceholder("neo4j").setValue(this.plugin.settings.knowledge.neo4jUser).onChange(async (v) => {
         this.plugin.settings.knowledge.neo4jUser = v.trim();
         await this.plugin.saveSettings();
         this.plugin.rebuildKnowledgeBackend();
       }));
-      new import_obsidian4.Setting(c).setName("Password").setDesc("Stored in plain text in data.json. Use a read-only Neo4j account when possible.").addText((t) => {
+      new import_obsidian5.Setting(c).setName("Password").setDesc("Stored in plain text in data.json. Use a read-only Neo4j account when possible.").addText((t) => {
         t.inputEl.type = "password";
         t.setValue(this.plugin.settings.knowledge.neo4jPassword).onChange(async (v) => {
           this.plugin.settings.knowledge.neo4jPassword = v;
@@ -2708,25 +3947,25 @@ ${lines.join("\n")}`, 12e3);
           this.plugin.rebuildKnowledgeBackend();
         });
       });
-      new import_obsidian4.Setting(c).setName("Full-text index name").setDesc('Neo4j full-text index on Interpretation.text. Defaults to "interpretation_text" (matches Stella ingest).').addText((t) => t.setPlaceholder("interpretation_text").setValue(this.plugin.settings.knowledge.neo4jIndexName).onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName("Full-text index name").setDesc('Neo4j full-text index on Interpretation.text. Defaults to "interpretation_text" (matches Stella ingest).').addText((t) => t.setPlaceholder("interpretation_text").setValue(this.plugin.settings.knowledge.neo4jIndexName).onChange(async (v) => {
         this.plugin.settings.knowledge.neo4jIndexName = v.trim() || "interpretation_text";
         await this.plugin.saveSettings();
         this.plugin.rebuildKnowledgeBackend();
       }));
-      new import_obsidian4.Setting(c).setName("Default result limit").setDesc("How many chunks to return per Knowledge Search.").addSlider((s) => s.setLimits(1, 20, 1).setValue(this.plugin.settings.knowledge.defaultResultLimit).setDynamicTooltip().onChange(async (v) => {
+      new import_obsidian5.Setting(c).setName("Default result limit").setDesc("How many chunks to return per Knowledge Search.").addSlider((s) => s.setLimits(1, 20, 1).setValue(this.plugin.settings.knowledge.defaultResultLimit).setDynamicTooltip().onChange(async (v) => {
         this.plugin.settings.knowledge.defaultResultLimit = v;
         await this.plugin.saveSettings();
       }));
-      new import_obsidian4.Setting(c).setName("Test connection").setDesc("Run a stats query to confirm the backend is reachable.").addButton((btn) => btn.setButtonText("Test").setCta().onClick(async () => {
+      new import_obsidian5.Setting(c).setName("Test connection").setDesc("Run a stats query to confirm the backend is reachable.").addButton((btn) => btn.setButtonText("Test").setCta().onClick(async () => {
         var _a, _b;
         btn.setDisabled(true).setButtonText("Testing\u2026");
         try {
           const stats = await this.plugin.knowledge.stats();
-          new import_obsidian4.Notice(
+          new import_obsidian5.Notice(
             `Connected: ${stats.interpretationCount} interpretation nodes, ${(_a = stats.authorCount) != null ? _a : "?"} authors.`
           );
         } catch (err) {
-          new import_obsidian4.Notice(`Connection failed: ${(_b = err == null ? void 0 : err.message) != null ? _b : err}`, 8e3);
+          new import_obsidian5.Notice(`Connection failed: ${(_b = err == null ? void 0 : err.message) != null ? _b : err}`, 8e3);
         } finally {
           btn.setDisabled(false).setButtonText("Test");
         }
@@ -2740,7 +3979,7 @@ ${lines.join("\n")}`, 12e3);
       cls: "moon-tab-intro",
       text: "LLM provider for synthesis commands (Insert Chart Reading, Discover Patterns, Interpret with LLM, modal-mode LLM-synthesized hexagram readings). The plugin calls the provider directly using your credentials. Per-provider creds are kept separate so switching doesn't blow them away."
     });
-    new import_obsidian4.Setting(c).setName("Provider").addDropdown((dd) => {
+    new import_obsidian5.Setting(c).setName("Provider").addDropdown((dd) => {
       dd.addOption("off", "Off");
       for (const def2 of Object.values(PROVIDERS)) {
         dd.addOption(def2.id, def2.label);
@@ -2759,16 +3998,16 @@ ${lines.join("\n")}`, 12e3);
     const def = PROVIDERS[providerId];
     const creds = (_a = this.plugin.settings.llm.providers[providerId]) != null ? _a : { apiKey: "", baseUrl: def.defaultBaseUrl, model: "" };
     this.plugin.settings.llm.providers[providerId] = creds;
-    new import_obsidian4.Setting(c).setName("Base URL").setDesc(`Default: ${def.defaultBaseUrl}. Override only if you're using a proxy or a self-hosted variant.`).addText((t) => t.setPlaceholder(def.defaultBaseUrl).setValue(creds.baseUrl).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Base URL").setDesc(`Default: ${def.defaultBaseUrl}. Override only if you're using a proxy or a self-hosted variant.`).addText((t) => t.setPlaceholder(def.defaultBaseUrl).setValue(creds.baseUrl).onChange(async (v) => {
       creds.baseUrl = v.trim();
       await this.plugin.saveSettings();
       this.plugin.rebuildLLMProvider();
     }));
-    new import_obsidian4.Setting(c).setName(providerId === "openclaw" ? "Agent (model field)" : "Model").setDesc(providerId === "openclaw" ? "OpenClaw routes to an agent via the OpenAI-compatible model field. e.g. openclaw/default, openclaw/main, openclaw/<agent-id>." : "Provider-specific model identifier. e.g. gpt-4o-mini, claude-sonnet-4-6, anthropic/claude-sonnet-4.5, gemini-2.5-pro, llama3.1:8b.").addText((t) => t.setPlaceholder(def.id === "openclaw" ? "openclaw/default" : "model id").setValue(creds.model).onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName(providerId === "openclaw" ? "Agent (model field)" : "Model").setDesc(providerId === "openclaw" ? "OpenClaw routes to an agent via the OpenAI-compatible model field. e.g. openclaw/default, openclaw/main, openclaw/<agent-id>." : "Provider-specific model identifier. e.g. gpt-4o-mini, claude-sonnet-4-6, anthropic/claude-sonnet-4.5, gemini-2.5-pro, llama3.1:8b.").addText((t) => t.setPlaceholder(def.id === "openclaw" ? "openclaw/default" : "model id").setValue(creds.model).onChange(async (v) => {
       creds.model = v.trim();
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("API key").setDesc(def.needsKey ? "Required. Stored in plain text in data.json \u2014 keep that file out of git." : "Optional for this provider (local gateway). Set only if your deployment requires Bearer auth.").addText((t) => {
+    new import_obsidian5.Setting(c).setName("API key").setDesc(def.needsKey ? "Required. Stored in plain text in data.json \u2014 keep that file out of git." : "Optional for this provider (local gateway). Set only if your deployment requires Bearer auth.").addText((t) => {
       t.inputEl.type = "password";
       t.setPlaceholder(def.needsKey ? "required" : "optional").setValue(creds.apiKey).onChange(async (v) => {
         creds.apiKey = v;
@@ -2776,15 +4015,15 @@ ${lines.join("\n")}`, 12e3);
         this.plugin.rebuildLLMProvider();
       });
     });
-    new import_obsidian4.Setting(c).setName("Max tokens").addSlider((s) => s.setLimits(256, 4096, 64).setValue(this.plugin.settings.llm.maxTokens).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Max tokens").addSlider((s) => s.setLimits(256, 4096, 64).setValue(this.plugin.settings.llm.maxTokens).setDynamicTooltip().onChange(async (v) => {
       this.plugin.settings.llm.maxTokens = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Temperature").addSlider((s) => s.setLimits(0, 1.5, 0.05).setValue(this.plugin.settings.llm.temperature).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Temperature").addSlider((s) => s.setLimits(0, 1.5, 0.05).setValue(this.plugin.settings.llm.temperature).setDynamicTooltip().onChange(async (v) => {
       this.plugin.settings.llm.temperature = v;
       await this.plugin.saveSettings();
     }));
-    new import_obsidian4.Setting(c).setName("Knowledge chunks per synthesis").setDesc("How many knowledge graph chunks to retrieve and inline as context for each LLM call.").addSlider((s) => s.setLimits(0, 20, 1).setValue(this.plugin.settings.llm.knowledgeLimit).setDynamicTooltip().onChange(async (v) => {
+    new import_obsidian5.Setting(c).setName("Knowledge chunks per synthesis").setDesc("How many knowledge graph chunks to retrieve and inline as context for each LLM call.").addSlider((s) => s.setLimits(0, 20, 1).setValue(this.plugin.settings.llm.knowledgeLimit).setDynamicTooltip().onChange(async (v) => {
       this.plugin.settings.llm.knowledgeLimit = v;
       await this.plugin.saveSettings();
     }));
@@ -2815,7 +4054,7 @@ ${lines.join("\n")}`, 12e3);
     for (const [group, cmds] of grouped) {
       c.createEl("h3", { text: group });
       for (const cmd of cmds) {
-        new import_obsidian4.Setting(c).setName(cmd.name).setDesc(`id: ${cmd.id}`).addToggle((t) => t.setValue(cmd.registered).onChange(async (v) => {
+        new import_obsidian5.Setting(c).setName(cmd.name).setDesc(`id: ${cmd.id}`).addToggle((t) => t.setValue(cmd.registered).onChange(async (v) => {
           const list = this.plugin.settings.disabledCommands;
           const i = list.indexOf(cmd.id);
           if (v && i >= 0)
@@ -2824,7 +4063,7 @@ ${lines.join("\n")}`, 12e3);
             list.push(cmd.id);
           await this.plugin.saveSettings();
           cmd.registered = v;
-          new import_obsidian4.Notice(`${v ? "Enabled" : "Disabled"} "${cmd.name}". Reload the plugin to take effect.`);
+          new import_obsidian5.Notice(`${v ? "Enabled" : "Disabled"} "${cmd.name}". Reload the plugin to take effect.`);
         }));
       }
     }
@@ -2846,7 +4085,7 @@ ${lines.join("\n")}`, 12e3);
       list.forEach((cmd, idx) => this.renderCustomCommandCard(customList, cmd, idx, renderCustom));
     };
     renderCustom();
-    new import_obsidian4.Setting(c).addButton((b) => b.setButtonText("+ Add custom command").setCta().onClick(async () => {
+    new import_obsidian5.Setting(c).addButton((b) => b.setButtonText("+ Add custom command").setCta().onClick(async () => {
       const newCmd = {
         id: `cmd-${Date.now().toString(36)}`,
         name: "New custom command",
@@ -2874,14 +4113,14 @@ ${lines.join("\n")}`, 12e3);
       await this.plugin.saveSettings();
       rerender();
     });
-    new import_obsidian4.Setting(card).setName("Separator between steps").setDesc("Inserted at the cursor between each step. Use \\n\\n for a blank line.").addText((t) => t.setPlaceholder("\\n\\n").setValue(cmd.separator.replace(/\n/g, "\\n")).onChange(async (v) => {
+    new import_obsidian5.Setting(card).setName("Separator between steps").setDesc("Inserted at the cursor between each step. Use \\n\\n for a blank line.").addText((t) => t.setPlaceholder("\\n\\n").setValue(cmd.separator.replace(/\n/g, "\\n")).onChange(async (v) => {
       cmd.separator = v.replace(/\\n/g, "\n");
       await this.plugin.saveSettings();
     }));
     const stepsWrap = card.createDiv({ cls: "moon-custom-cmd-steps" });
     cmd.steps.forEach((step, i) => {
       const stepCard = stepsWrap.createDiv({ cls: "moon-custom-cmd-step" });
-      new import_obsidian4.Setting(stepCard).setName(`Step ${i + 1}`).addDropdown((dd) => {
+      new import_obsidian5.Setting(stepCard).setName(`Step ${i + 1}`).addDropdown((dd) => {
         dd.addOption("", "\u2014 pick a command \u2014");
         for (const r of this.plugin.commandRegistry) {
           dd.addOption(r.id, `${r.group}: ${r.name}`);
@@ -2907,7 +4146,7 @@ ${lines.join("\n")}`, 12e3);
         rerender();
       }));
     });
-    new import_obsidian4.Setting(card).addButton((b) => b.setButtonText("+ Add step").onClick(async () => {
+    new import_obsidian5.Setting(card).addButton((b) => b.setButtonText("+ Add step").onClick(async () => {
       cmd.steps.push({ commandId: "" });
       await this.plugin.saveSettings();
       rerender();
@@ -2919,7 +4158,7 @@ ${lines.join("\n")}`, 12e3);
   }
   /* Folder-text-with-browse helper used by the Oracle and LLM tabs. */
   addFolderSetting(parent, name, desc, currentValue, onSet) {
-    return new import_obsidian4.Setting(parent).setName(name).setDesc(desc).addText((t) => t.setPlaceholder("vault/path").setValue(currentValue).onChange((v) => {
+    return new import_obsidian5.Setting(parent).setName(name).setDesc(desc).addText((t) => t.setPlaceholder("vault/path").setValue(currentValue).onChange((v) => {
       void onSet(v.trim());
     })).addExtraButton((btn) => btn.setIcon("folder").setTooltip("Browse vault folders").onClick(() => {
       new FolderPickerModal(this.plugin.app, async (path) => {
@@ -2929,7 +4168,7 @@ ${lines.join("\n")}`, 12e3);
     }));
   }
 };
-var CycleModal = class extends import_obsidian4.Modal {
+var CycleModal = class extends import_obsidian5.Modal {
   constructor(app, plugin, editor, opts) {
     var _a, _b;
     super(app);
@@ -2949,7 +4188,7 @@ var CycleModal = class extends import_obsidian4.Modal {
     const { contentEl } = this;
     contentEl.empty();
     contentEl.createEl("h2", { text: "Plot Planetary Cycle" });
-    new import_obsidian4.Setting(contentEl).setName("Planet").addDropdown((dd) => {
+    new import_obsidian5.Setting(contentEl).setName("Planet").addDropdown((dd) => {
       for (const p of ["sun", "moon", "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune", "pluto"]) {
         dd.addOption(p, p.charAt(0).toUpperCase() + p.slice(1));
       }
@@ -2958,19 +4197,19 @@ var CycleModal = class extends import_obsidian4.Modal {
         this.planet = v;
       });
     });
-    const startSetting = new import_obsidian4.Setting(contentEl).setName("Start date");
+    const startSetting = new import_obsidian5.Setting(contentEl).setName("Start date");
     const startInput = startSetting.controlEl.createEl("input", { type: "date" });
     startInput.value = this.start;
     startInput.addEventListener("change", () => {
       this.start = startInput.value;
     });
-    const endSetting = new import_obsidian4.Setting(contentEl).setName("End date");
+    const endSetting = new import_obsidian5.Setting(contentEl).setName("End date");
     const endInput = endSetting.controlEl.createEl("input", { type: "date" });
     endInput.value = this.end;
     endInput.addEventListener("change", () => {
       this.end = endInput.value;
     });
-    new import_obsidian4.Setting(contentEl).setName("Sample interval").addDropdown((dd) => {
+    new import_obsidian5.Setting(contentEl).setName("Sample interval").addDropdown((dd) => {
       for (const i of ["hourly", "6h", "daily", "weekly"])
         dd.addOption(i, i);
       dd.setValue(this.interval);
@@ -3006,7 +4245,7 @@ var CycleModal = class extends import_obsidian4.Modal {
         this.editor.replaceSelection(formatCycleResponse(data, this.quickCrossings));
         this.close();
       } catch (err) {
-        new import_obsidian4.Notice(`Cycle failed: ${(_a2 = err == null ? void 0 : err.message) != null ? _a2 : err}`, 8e3);
+        new import_obsidian5.Notice(`Cycle failed: ${(_a2 = err == null ? void 0 : err.message) != null ? _a2 : err}`, 8e3);
         runBtn.disabled = false;
         runBtn.setText("Plot cycle");
       }
@@ -3055,7 +4294,7 @@ function formatCycleResponse(data, eventsOnly) {
   }
   return lines.join("\n");
 }
-var KnowledgeSearchModal = class extends import_obsidian4.Modal {
+var KnowledgeSearchModal = class extends import_obsidian5.Modal {
   constructor(app, plugin, editor) {
     super(app);
     this.query = "";
@@ -3098,7 +4337,7 @@ var KnowledgeSearchModal = class extends import_obsidian4.Modal {
         this.editor.replaceSelection(text);
         this.close();
       } catch (err) {
-        new import_obsidian4.Notice(`Search failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
+        new import_obsidian5.Notice(`Search failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
         runBtn.disabled = false;
         runBtn.setText("Insert results");
       }
@@ -3114,7 +4353,7 @@ var KnowledgeSearchModal = class extends import_obsidian4.Modal {
     this.contentEl.empty();
   }
 };
-var HexagramModal = class extends import_obsidian4.Modal {
+var HexagramModal = class extends import_obsidian5.Modal {
   constructor(app, plugin, editor) {
     super(app);
     this.mode = "cast";
@@ -3131,7 +4370,7 @@ var HexagramModal = class extends import_obsidian4.Modal {
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h2", { text: "Hexagram Oracle" });
+    contentEl.createEl("h2", { text: "I Ching Oracle" });
     const questionWrap = contentEl.createDiv({ cls: "moon-hex-question" });
     questionWrap.createEl("label", { text: "Question (optional)" });
     const q = questionWrap.createEl("input", {
@@ -3211,22 +4450,22 @@ var HexagramModal = class extends import_obsidian4.Modal {
       cls: "moon-tab-intro",
       text: "Pick a hexagram by number (1\u201364) and optional changing lines."
     });
-    new import_obsidian4.Setting(wrap).setName("Hexagram number").addText((t) => t.setPlaceholder("1\u201364").setValue(String(this.manualNumber)).onChange((v) => {
+    new import_obsidian5.Setting(wrap).setName("Hexagram number").addText((t) => t.setPlaceholder("1\u201364").setValue(String(this.manualNumber)).onChange((v) => {
       const n = parseInt(v, 10);
       if (Number.isFinite(n) && n >= 1 && n <= 64)
         this.manualNumber = n;
     }));
-    new import_obsidian4.Setting(wrap).setName("Changing lines (comma-separated, 1\u20136)").addText((t) => t.setPlaceholder("e.g. 1,3,5").setValue(this.manualLines.join(",")).onChange((v) => {
+    new import_obsidian5.Setting(wrap).setName("Changing lines (comma-separated, 1\u20136)").addText((t) => t.setPlaceholder("e.g. 1,3,5").setValue(this.manualLines.join(",")).onChange((v) => {
       this.manualLines = v.split(",").map((s) => parseInt(s.trim(), 10)).filter((n) => n >= 1 && n <= 6);
     }));
-    new import_obsidian4.Setting(wrap).addButton((b) => b.setButtonText("Build hexagram").setCta().onClick(() => {
+    new import_obsidian5.Setting(wrap).addButton((b) => b.setButtonText("Build hexagram").setCta().onClick(() => {
       var _a;
       try {
         this.cast = manualHexagram(this.manualNumber, this.manualLines);
         this.bodyEl.empty();
         this.renderCast();
       } catch (err) {
-        new import_obsidian4.Notice(`Couldn't build: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 6e3);
+        new import_obsidian5.Notice(`Couldn't build: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 6e3);
       }
     }));
   }
@@ -3359,7 +4598,7 @@ var HexagramModal = class extends import_obsidian4.Modal {
   async insert(format, btn) {
     var _a;
     if (!this.cast) {
-      new import_obsidian4.Notice("Nothing cast yet.");
+      new import_obsidian5.Notice("Nothing cast yet.");
       return;
     }
     btn.disabled = true;
@@ -3381,7 +4620,7 @@ ${text}`;
       this.editor.replaceSelection(text);
       this.close();
     } catch (err) {
-      new import_obsidian4.Notice(`Insert failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
+      new import_obsidian5.Notice(`Insert failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
       btn.disabled = false;
       btn.setText("Insert");
     }
@@ -3416,7 +4655,7 @@ ${text}`;
     if (!this.cast)
       return "";
     if (!this.plugin.llm.isConfigured()) {
-      new import_obsidian4.Notice("LLM not configured \u2014 falling back to full reading.", 5e3);
+      new import_obsidian5.Notice("LLM not configured \u2014 falling back to full reading.", 5e3);
       return this.buildFullReading();
     }
     const compact = formatCast(this.cast);
@@ -3466,12 +4705,12 @@ ${rel}`);
   async saveToJournal(btn) {
     var _a;
     if (!this.cast) {
-      new import_obsidian4.Notice("Nothing cast yet.");
+      new import_obsidian5.Notice("Nothing cast yet.");
       return;
     }
     const folder = this.plugin.settings.oracle.journalFolder;
     if (!folder) {
-      new import_obsidian4.Notice("Set an oracle journal folder in Oracle settings first.");
+      new import_obsidian5.Notice("Set an oracle journal folder in Oracle settings first.");
       return;
     }
     if (btn) {
@@ -3492,12 +4731,12 @@ ${rel}`);
 ` : ""}${formatCast(this.cast)}`
       });
       if (btn) {
-        new import_obsidian4.Notice("Saved to journal.");
+        new import_obsidian5.Notice("Saved to journal.");
         btn.disabled = false;
         btn.setText("Save to journal");
       }
     } catch (err) {
-      new import_obsidian4.Notice(`Save failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
+      new import_obsidian5.Notice(`Save failed: ${(_a = err == null ? void 0 : err.message) != null ? _a : err}`, 8e3);
       if (btn) {
         btn.disabled = false;
         btn.setText("Save to journal");
@@ -3505,7 +4744,179 @@ ${rel}`);
     }
   }
 };
-var FolderPickerModal = class extends import_obsidian4.FuzzySuggestModal {
+var AskOracleModal = class extends import_obsidian5.Modal {
+  constructor(app, plugin, editor, initialQuestion) {
+    super(app);
+    this.cast = null;
+    this.interpretation = "";
+    this.isLoading = false;
+    this.bodyEl = null;
+    this.plugin = plugin;
+    this.editor = editor;
+    this.question = initialQuestion;
+    this.modalEl.addClass("moon-ask-oracle-modal");
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h2", { text: "Ask the I Ching Oracle" });
+    const qWrap = contentEl.createDiv({ cls: "moon-ask-question-wrap" });
+    qWrap.createEl("label", { text: "Question" });
+    const qInput = qWrap.createEl("textarea", {
+      cls: "moon-ask-question",
+      attr: { rows: "3", placeholder: "What sits at the heart of the moment?" }
+    });
+    qInput.value = this.question;
+    qInput.addEventListener("input", () => {
+      this.question = qInput.value;
+    });
+    const controls = contentEl.createDiv({ cls: "moon-ask-controls" });
+    const askBtn = controls.createEl("button", { text: "\u{1F728}  Cast & ask", cls: "mod-cta" });
+    askBtn.addEventListener("click", () => this.runAsk(askBtn));
+    this.bodyEl = contentEl.createDiv({ cls: "moon-ask-body" });
+    const footer = contentEl.createDiv({ cls: "moon-ask-footer" });
+    const insertBtn = footer.createEl("button", { text: "Insert into note", cls: "moon-hex-btn" });
+    insertBtn.addEventListener("click", () => this.insertIntoNote());
+    const saveBtn = footer.createEl("button", { text: "Save to journal", cls: "moon-hex-btn" });
+    saveBtn.addEventListener("click", () => this.saveToJournal(saveBtn));
+    footer.createEl("button", { text: "Close", cls: "moon-hex-btn" }).addEventListener("click", () => this.close());
+    if (this.question.trim()) {
+      void this.runAsk(askBtn);
+    }
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+  async runAsk(btn) {
+    var _a, _b, _c;
+    if (this.isLoading)
+      return;
+    this.isLoading = true;
+    btn.disabled = true;
+    btn.setText("Casting\u2026");
+    try {
+      const out = {};
+      const body = await this.plugin.askOracle(this.question, { castOut: out });
+      this.cast = (_a = out.cast) != null ? _a : null;
+      this.interpretation = body;
+      this.renderBody();
+      if (this.plugin.settings.oracle.autosaveCasts && this.cast) {
+        void this.saveToJournal(null).catch(() => {
+        });
+      }
+    } catch (err) {
+      new import_obsidian5.Notice(`Oracle failed: ${(_b = err == null ? void 0 : err.message) != null ? _b : err}`, 8e3);
+      if (this.bodyEl) {
+        this.bodyEl.empty();
+        this.bodyEl.createEl("p", {
+          cls: "moon-ask-error",
+          text: `Something went wrong: ${(_c = err == null ? void 0 : err.message) != null ? _c : err}`
+        });
+      }
+    } finally {
+      btn.disabled = false;
+      btn.setText("\u{1F728}  Recast & ask again");
+      this.isLoading = false;
+    }
+  }
+  renderBody() {
+    if (!this.bodyEl || !this.cast)
+      return;
+    this.bodyEl.empty();
+    const castWrap = this.bodyEl.createDiv({ cls: "moon-ask-cast" });
+    castWrap.createEl("h3", { text: "The cast" });
+    const primary = this.cast.primary;
+    const pLine = castWrap.createEl("p");
+    pLine.innerHTML = `<strong>Primary:</strong> ${primary.number} \xB7 ${primary.name} <em>(${primary.chinese})</em> \u2014 ${primary.upper} above ${primary.lower}`;
+    const judg = castWrap.createEl("p", { cls: "moon-ask-judgment" });
+    judg.createEl("em", { text: primary.judgment });
+    const linesEl = castWrap.createDiv({ cls: "moon-ask-lines" });
+    for (let i = this.cast.lines.length - 1; i >= 0; i--) {
+      const line = this.cast.lines[i];
+      const row = linesEl.createDiv({ cls: "moon-ask-line" });
+      const glyph = line.yin ? "\u268B" : "\u268A";
+      const mark = line.changing ? " \u25CF" : "";
+      row.setText(`${glyph}${mark}`);
+      if (line.changing)
+        row.addClass("moon-ask-line-changing");
+    }
+    if (this.cast.changingLines.length) {
+      castWrap.createEl("p", {
+        cls: "moon-ask-changing",
+        text: `Changing lines (bottom-up): ${this.cast.changingLines.join(", ")}`
+      });
+    }
+    if (this.cast.relating) {
+      const rLine = castWrap.createEl("p");
+      rLine.innerHTML = `<strong>Relating:</strong> ${this.cast.relating.number} \xB7 ${this.cast.relating.name} <em>(${this.cast.relating.chinese})</em> \u2014 ${this.cast.relating.upper} above ${this.cast.relating.lower}`;
+    }
+    const interpWrap = this.bodyEl.createDiv({ cls: "moon-ask-interp" });
+    interpWrap.createEl("h3", { text: "Reflection" });
+    const md = interpWrap.createDiv({ cls: "moon-ask-md" });
+    md.setText(this.interpretation);
+  }
+  composeMarkdown() {
+    if (!this.cast)
+      return "";
+    const parts = [];
+    if (this.question.trim())
+      parts.push(`**Question:** ${this.question.trim()}`, "");
+    parts.push(formatCast(this.cast), "");
+    if (this.interpretation)
+      parts.push("## Reflection", "", this.interpretation);
+    return parts.join("\n");
+  }
+  insertIntoNote() {
+    if (!this.cast) {
+      new import_obsidian5.Notice("Cast something first.");
+      return;
+    }
+    this.editor.replaceSelection(this.composeMarkdown());
+    this.close();
+  }
+  async saveToJournal(btn) {
+    var _a, _b, _c;
+    if (!this.cast) {
+      new import_obsidian5.Notice("Cast something first.");
+      return;
+    }
+    const folder = this.plugin.settings.oracle.journalFolder;
+    if (!folder) {
+      new import_obsidian5.Notice("Set an oracle journal folder in Oracle settings first.");
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.setText("Saving\u2026");
+    }
+    try {
+      await saveMemoryRecord(this.app, folder, {
+        chart: "oracle",
+        kind: "ask-oracle",
+        timestamp: new Date().toISOString(),
+        question: this.question.trim() || void 0,
+        cast: {
+          primary: this.cast.primary.number,
+          relating: (_b = (_a = this.cast.relating) == null ? void 0 : _a.number) != null ? _b : null,
+          changingLines: this.cast.changingLines
+        },
+        body: this.composeMarkdown()
+      });
+      if (btn) {
+        new import_obsidian5.Notice("Saved to journal.");
+        btn.disabled = false;
+        btn.setText("Save to journal");
+      }
+    } catch (err) {
+      new import_obsidian5.Notice(`Save failed: ${(_c = err == null ? void 0 : err.message) != null ? _c : err}`, 8e3);
+      if (btn) {
+        btn.disabled = false;
+        btn.setText("Save to journal");
+      }
+    }
+  }
+};
+var FolderPickerModal = class extends import_obsidian5.FuzzySuggestModal {
   constructor(app, onPick) {
     super(app);
     this.onPick = onPick;
@@ -3515,7 +4926,7 @@ var FolderPickerModal = class extends import_obsidian4.FuzzySuggestModal {
     const folders = ["/"];
     const walk = (folder) => {
       for (const child of folder.children) {
-        if (child instanceof import_obsidian4.TFolder) {
+        if (child instanceof import_obsidian5.TFolder) {
           folders.push(child.path);
           walk(child);
         }

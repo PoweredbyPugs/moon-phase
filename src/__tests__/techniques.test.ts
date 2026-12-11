@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
-    calculateKi, calculateKiAll, calculateKiYear, calculatePersonalCycle,
-    formatKiReport, kiTrigram,
+    calculateKi, calculateKiAll, calculateKiExact, calculateKiFromSun, calculateKiYear,
+    calculatePersonalCycle, formatKiReport, kiTrigram,
 } from '../techniques/ki';
 import {
     allHexagramBindings, castHexagram, castLine, dayHexagram, formatCast, getHexagram,
-    hexagramLineQuery, hexagramNumberFromBits, manualHexagram, renderHexagram,
+    hexagramLineQuery, hexagramNumberFromBits, hourBranchNumber, manualHexagram,
+    plumBlossomFromNumbers, plumBlossomNumbers, renderHexagram, yearBranchNumber,
 } from '../techniques/hexagram';
 
 /* ── Ki ── */
@@ -53,6 +54,57 @@ describe('Ki: calculateKiAll edge cases', () => {
         const [, m2] = calculateKiAll(2026, 1, 3);
         expect(typeof m1).toBe('number');
         expect(typeof m2).toBe('number');
+    });
+});
+
+describe('Ki: exact boundaries from the Sun', () => {
+    it('agrees with the table well inside a Ki month', () => {
+        // 1986-05-01: Sun at 11° Taurus (41°) → 5.9.1
+        expect(calculateKiFromSun(1986, 5, 41.08)).toEqual([5, 9, 1]);
+        // 2026-12-10: Sun at 19° Sagittarius (259°) → 1.7.8
+        expect(calculateKiFromSun(2026, 12, 259.11)).toEqual(calculateKiAll(2026, 12, 10));
+    });
+
+    it('turns the month when the Sun passes 15° of a sign, not on a fixed date', () => {
+        // 2026-03-05: the Sun reaches 345° (15° Pisces) during the day.
+        expect(calculateKiFromSun(2026, 3, 344.9)).toEqual([1, 8, 7]);   // still the Lichun month
+        expect(calculateKiFromSun(2026, 3, 345.1)).toEqual([1, 7, 8]);   // already the next one
+        // The fixed table gives the old month for the whole day.
+        expect(calculateKiAll(2026, 3, 5)).toEqual([1, 8, 7]);
+    });
+
+    it('turns the year at 315° (Lichun)', () => {
+        expect(calculateKiFromSun(2026, 2, 314.9)[0]).toBe(2);   // still the 2025 Ki year
+        expect(calculateKiFromSun(2026, 2, 315.1)[0]).toBe(1);   // 2026 Ki year
+        expect(calculateKiFromSun(2026, 1, 290)[0]).toBe(2);     // January belongs to 2025
+        expect(calculateKiFromSun(2026, 12, 275)[0]).toBe(1);    // late December is still 2026
+    });
+
+    it('covers every month of a Ki year in the same order as the table', () => {
+        const table: Array<[number, number, number]> = [
+            [2026, 2, 20], [2026, 3, 20], [2026, 4, 20], [2026, 5, 20], [2026, 6, 20], [2026, 7, 20],
+            [2026, 8, 20], [2026, 9, 20], [2026, 10, 20], [2026, 11, 20], [2026, 12, 20], [2027, 1, 20],
+        ];
+        table.forEach(([y, m, d], i) => {
+            const sunLon = (315 + 30 * i + 15) % 360;   // mid-month
+            expect(calculateKiFromSun(y, m, sunLon)).toEqual(calculateKiAll(y, m, d));
+        });
+    });
+
+    it('marks the result as exact and says so in the report', () => {
+        const ki = calculateKiExact(new Date(2026, 2, 5, 12, 0), 345.1);
+        expect(ki.sequence).toBe('1.7.8');
+        expect(ki.exact).toBe(true);
+        expect(formatKiReport(ki)).toContain('Exact');
+        expect(formatKiReport(calculateKi(new Date(2026, 2, 5)))).toContain('Approximate');
+    });
+
+    it('feeds an exact global Ki into the personal cycle', () => {
+        const exact = calculateKiExact(new Date(2026, 2, 5, 12, 0), 345.1);
+        const cycle = calculatePersonalCycle(5, new Date(2026, 2, 5, 12, 0), exact);
+        expect(cycle.globalMonth).toBe(7);
+        expect(cycle.personalYear).toBe(9);
+        expect(cycle.personalMonth).toBe(3);   // Stella: natal 5 in a 1.7 period
     });
 });
 
@@ -250,6 +302,85 @@ describe('dayHexagram', () => {
             expect(h.primary.number).toBeGreaterThanOrEqual(1);
             expect(h.primary.number).toBeLessThanOrEqual(64);
         }
+    });
+});
+
+describe('Plum Blossom arithmetic', () => {
+    it("reproduces Shao Yong's plum-blossom example (Revolution → Influence, line 1)", () => {
+        // Chen year (5), 12th month, 17th day, Shen hour (9):
+        // 34 mod 8 = 2 Lake above, 43 mod 8 = 3 Fire below, 43 mod 6 = 1.
+        const cast = plumBlossomFromNumbers(5, 12, 17, 9);
+        expect(cast.primary.number).toBe(49);
+        expect(cast.primary.upper).toBe('Lake');
+        expect(cast.primary.lower).toBe('Fire');
+        expect(cast.changingLines).toEqual([1]);
+        expect(cast.relating?.number).toBe(31);
+    });
+
+    it('treats a remainder of 0 as 8 (Earth) and as line 6', () => {
+        // 1 + 1 + 6 = 8 → Earth above; + 4 = 12 → 12 mod 8 = 4 Thunder below; 12 mod 6 = 0 → line 6
+        const cast = plumBlossomFromNumbers(1, 1, 6, 4);
+        expect(cast.primary.upper).toBe('Earth');
+        expect(cast.primary.lower).toBe('Thunder');
+        expect(cast.changingLines).toEqual([6]);
+    });
+
+    it('numbers the double-hours from Zi (23:00) = 1', () => {
+        expect(hourBranchNumber(23)).toBe(1);
+        expect(hourBranchNumber(0)).toBe(1);
+        expect(hourBranchNumber(1)).toBe(2);
+        expect(hourBranchNumber(12)).toBe(7);   // Wu, noon
+        expect(hourBranchNumber(16)).toBe(9);   // Shen
+        expect(hourBranchNumber(22)).toBe(12);  // Hai
+    });
+
+    it('numbers the year branches from Zi = 1', () => {
+        expect(yearBranchNumber(2020)).toBe(1);   // Zi (Rat)
+        expect(yearBranchNumber(2024)).toBe(5);   // Chen (Dragon)
+        expect(yearBranchNumber(2026)).toBe(7);   // Wu (Horse)
+        expect(yearBranchNumber(2031)).toBe(12);  // Hai (Pig)
+    });
+
+    it('uses the lunar date, not the Gregorian one', () => {
+        // 2026-02-17 is lunar New Year: 1st month, 1st day, Wu year
+        const n = plumBlossomNumbers(new Date(2026, 1, 17, 12, 0));
+        expect(n).toEqual({ yearBranch: 7, lunarMonth: 1, lunarDay: 1, hourBranch: 7, lunar: true });
+        // The day before still belongs to the Si (Snake) year, 12th month
+        const eve = plumBlossomNumbers(new Date(2026, 1, 16, 12, 0));
+        expect(eve.yearBranch).toBe(6);
+        expect(eve.lunarMonth).toBe(12);
+    });
+});
+
+describe('dayHexagram: ymd-hash coverage', () => {
+    it('reaches all 64 hexagrams, roughly evenly', () => {
+        const counts = new Map<number, number>();
+        const d = new Date(2000, 0, 1, 12, 0);
+        let days = 0;
+        while (d.getFullYear() < 2040) {
+            const n = dayHexagram(d, 'ymd-hash').primary.number;
+            counts.set(n, (counts.get(n) ?? 0) + 1);
+            d.setDate(d.getDate() + 1);
+            days++;
+        }
+        expect(counts.size).toBe(64);
+        const expected = days / 64;
+        for (const c of counts.values()) {
+            expect(c).toBeGreaterThan(expected * 0.6);
+            expect(c).toBeLessThan(expected * 1.4);
+        }
+    });
+
+    it('does not tie the lower trigram to the upper one', () => {
+        const lowersByUpper = new Map<string, Set<string>>();
+        const d = new Date(2026, 0, 1, 12, 0);
+        for (let i = 0; i < 730; i++) {
+            const h = dayHexagram(d, 'ymd-hash').primary;
+            if (!lowersByUpper.has(h.upper)) lowersByUpper.set(h.upper, new Set());
+            lowersByUpper.get(h.upper)!.add(h.lower);
+            d.setDate(d.getDate() + 1);
+        }
+        for (const lowers of lowersByUpper.values()) expect(lowers.size).toBe(8);
     });
 });
 

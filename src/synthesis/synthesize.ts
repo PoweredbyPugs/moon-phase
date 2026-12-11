@@ -5,7 +5,7 @@ import { KnowledgeBackend } from '../knowledge/backend';
 import { parsePlacement } from '../knowledge/parse';
 import { LLMProvider, LLMMessage } from './provider';
 import {
-    chartReadingMessages, discoverPatternsMessages, interpretPlacementMessages,
+    askOracleMessages, chartReadingMessages, discoverPatternsMessages, interpretPlacementMessages,
 } from './prompts';
 
 export interface SynthesisDeps {
@@ -56,6 +56,25 @@ export async function synthesizeDiscover(deps: SynthesisDeps, opts: {
         })
         : [];
     return runLLM(deps, discoverPatternsMessages({ ...opts, knowledge }));
+}
+
+export async function synthesizeAskOracle(deps: SynthesisDeps, opts: {
+    question: string;
+    primary: { number: number; name: string; chinese: string; judgment: string; upper: string; lower: string };
+    relating?: { number: number; name: string; chinese: string; judgment: string; upper: string; lower: string } | null;
+    changingLines: number[];
+}): Promise<string> {
+    let knowledge: any[] = [];
+    if (deps.knowledge.isConfigured()) {
+        const primaryQ = `Hexagram ${opts.primary.number} ${opts.primary.name}`;
+        const relatingQ = opts.relating ? ` Hexagram ${opts.relating.number} ${opts.relating.name}` : '';
+        knowledge = await deps.knowledge.search({
+            query: primaryQ + relatingQ,
+            tradition: 'iching',
+            limit: deps.knowledgeLimit ?? 6,
+        });
+    }
+    return runLLM(deps, askOracleMessages({ ...opts, knowledge }));
 }
 
 export async function synthesizePlacement(deps: SynthesisDeps, placementText: string): Promise<string> {

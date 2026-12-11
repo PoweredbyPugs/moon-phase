@@ -184,38 +184,42 @@ export function renderHexagram(lines: HexagramLine[]): string {
 }
 
 /* ── Day-hexagram derivation ──────────────────────────────────────────── *
- * Plum Blossom (梅花易数) variant adapted for the Gregorian calendar.
+ * Plum Blossom (梅花易数), year-month-day-hour method, as in Shao Yong's
+ * classic example:
  *
- *   Upper trigram = ((year + month + day) mod 8) + 1
- *   Lower trigram = ((year + month + day + hour) mod 8) + 1
- *   Changing line = ((year + month + day + hour) mod 6) + 1
+ *   Upper trigram = (year + month + day)        mod 8   (remainder 0 → 8)
+ *   Lower trigram = (year + month + day + hour) mod 8   (remainder 0 → 8)
+ *   Changing line = (year + month + day + hour) mod 6   (remainder 0 → 6)
  *
- * The +1 avoids zero (trigram numbering 1..8 = Heaven, Lake, Fire, Thunder,
- * Wind, Water, Mountain, Earth — King Wen / Bagua order). One changing line
- * is always implied by the time, which matches Plum Blossom's tradition that
- * every reading has motion.
+ * The four numbers are the traditional ones: the year's earthly-branch number
+ * (Zi = 1 … Hai = 12), the lunar month, the lunar day, and the double-hour's
+ * branch number (Zi = 23:00–01:00 = 1 … Hai = 21:00–23:00 = 12). Trigrams are
+ * numbered in the Early Heaven (Fu Xi) order: 1 Heaven, 2 Lake, 3 Fire,
+ * 4 Thunder, 5 Wind, 6 Water, 7 Mountain, 8 Earth.
  *
- * `ymd-hash` is the same idea but without an hour input, using a deterministic
- * mix of year/month/day for a "daily hexagram" that's stable across the day
- * and changing-line free. */
+ * `ymd-hash` is not a traditional method: it hashes the Gregorian date into
+ * one of the 64 hexagrams, stable across the day and with no changing line. */
 
 export type DayMethod = 'plum-blossom' | 'ymd-hash';
 
-/* Plum Blossom uses the bagua numbering 1..8 in this order: */
+/* Early Heaven (Fu Xi) numbering 1..8, as Plum Blossom uses it. */
 const BAGUA_ORDER = ['Heaven', 'Lake', 'Fire', 'Thunder', 'Wind', 'Water', 'Mountain', 'Earth'] as const;
 
+/* Remainder of a division where 0 counts as the divisor itself (so the
+ * result is 1..mod, never 0) — the Plum Blossom convention. */
+function remainderOrFull(n: number, mod: number): number {
+    const r = ((n % mod) + mod) % mod;
+    return r === 0 ? mod : r;
+}
+
 function trigramByBagua(num: number): string {
-    return BAGUA_ORDER[((num - 1) % 8 + 8) % 8];
+    return BAGUA_ORDER[remainderOrFull(num, 8) - 1];
 }
 
 function castFromTrigrams(upper: string, lower: string, changingLines: number[]): HexagramCast {
     // Build the 6-line array, bottom-up: lower trigram (lines 1-3) + upper (4-6)
-    const trigramBits: Record<string, string> = {
-        Heaven: '111', Lake: '110', Fire: '101', Thunder: '100',
-        Wind: '011', Water: '010', Mountain: '001', Earth: '000',
-    };
-    const lower3 = trigramBits[lower].split('');
-    const upper3 = trigramBits[upper].split('');
+    const lower3 = TRIGRAM_BITS[lower].split('');
+    const upper3 = TRIGRAM_BITS[upper].split('');
     const allBits = [...lower3, ...upper3];   // bottom-up
 
     const lines: HexagramLine[] = allBits.map((bit, idx) => {
@@ -230,7 +234,7 @@ function castFromTrigrams(upper: string, lower: string, changingLines: number[])
         return { value, yin, changing };
     });
 
-    const primaryNum = hexagramNumberFromBits(allBits.map(b => b).join(''));
+    const primaryNum = hexagramNumberFromBits(allBits.join(''));
     const primary = getHexagram(primaryNum);
     const relating = changingLines.length > 0
         ? getHexagram(hexagramNumberFromBits(
@@ -241,24 +245,81 @@ function castFromTrigrams(upper: string, lower: string, changingLines: number[])
     return { lines, primary, relating, changingLines: [...changingLines].sort((a, b) => a - b) };
 }
 
-export function dayHexagram(d: Date, method: DayMethod = 'plum-blossom'): HexagramCast {
-    const y = d.getFullYear();
-    const m = d.getMonth() + 1;
-    const day = d.getDate();
-    const hour = d.getHours();
+/* The four numbers Plum Blossom adds up. */
+export interface PlumBlossomNumbers {
+    yearBranch: number;    // 1..12, Zi = 1
+    lunarMonth: number;    // 1..12 (a leap month counts as its number)
+    lunarDay: number;      // 1..30
+    hourBranch: number;    // 1..12, Zi (23:00–01:00) = 1
+    lunar: boolean;        // false when the runtime has no Chinese calendar and
+                           // the Gregorian month/day were used instead
+}
 
+/* Pure Plum Blossom arithmetic — exposed so it can be checked against the
+ * classical worked examples. */
+export function plumBlossomFromNumbers(yearBranch: number, lunarMonth: number, lunarDay: number, hourBranch: number): HexagramCast {
+    const dateSum = yearBranch + lunarMonth + lunarDay;
+    const fullSum = dateSum + hourBranch;
+    return castFromTrigrams(
+        trigramByBagua(dateSum),
+        trigramByBagua(fullSum),
+        [remainderOrFull(fullSum, 6)],
+    );
+}
+
+/* Earthly-branch number of a double-hour: 23:00–00:59 → 1 (Zi), 01:00–02:59 → 2 … */
+export function hourBranchNumber(hour: number): number {
+    return Math.floor(((hour + 1) % 24) / 2) + 1;
+}
+
+/* Earthly-branch number of a Chinese year, given the Gregorian year it
+ * began in (2020 = Zi = 1, 2026 = Wu = 7). */
+export function yearBranchNumber(relatedYear: number): number {
+    return (((relatedYear - 4) % 12) + 12) % 12 + 1;
+}
+
+/* Lunar date for a local moment, from the runtime's Chinese calendar. Falls
+ * back to the Gregorian month/day (flagged `lunar: false`) if it has none. */
+export function plumBlossomNumbers(d: Date): PlumBlossomNumbers {
+    const hourBranch = hourBranchNumber(d.getHours());
+    try {
+        const fmt = new Intl.DateTimeFormat('en-u-ca-chinese', { year: 'numeric', month: 'numeric', day: 'numeric' });
+        const parts: Array<{ type: string; value: string }> = (fmt as any).formatToParts(d);
+        const get = (type: string) => parts.find(p => p.type === type)?.value ?? '';
+        const lunarMonth = parseInt(get('month'), 10);          // "6bis" (leap) → 6
+        const lunarDay = parseInt(get('day'), 10);
+        const relatedYear = parseInt(get('relatedYear'), 10);
+        if ([lunarMonth, lunarDay, relatedYear].every(Number.isFinite)) {
+            return { yearBranch: yearBranchNumber(relatedYear), lunarMonth, lunarDay, hourBranch, lunar: true };
+        }
+    } catch { /* no Chinese calendar in this runtime */ }
+    return {
+        yearBranch: yearBranchNumber(d.getFullYear()),
+        lunarMonth: d.getMonth() + 1,
+        lunarDay: d.getDate(),
+        hourBranch,
+        lunar: false,
+    };
+}
+
+/* 32-bit integer mix (murmur-style finalizer) — spreads consecutive day
+ * numbers evenly so the two trigrams are independent of each other. */
+function mix32(n: number): number {
+    let h = n | 0;
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return (h ^ (h >>> 16)) >>> 0;
+}
+
+export function dayHexagram(d: Date, method: DayMethod = 'plum-blossom'): HexagramCast {
     if (method === 'ymd-hash') {
-        const seed = y * 372 + m * 31 + day;
-        const upperNum = ((seed) % 8) + 1;
-        const lowerNum = ((seed * 7 + 3) % 8) + 1;
+        const h = mix32(d.getFullYear() * 372 + (d.getMonth() + 1) * 31 + d.getDate());
+        const upperNum = (h & 7) + 1;
+        const lowerNum = ((h >>> 3) & 7) + 1;
         return castFromTrigrams(trigramByBagua(upperNum), trigramByBagua(lowerNum), []);
     }
-
-    // Plum Blossom
-    const upperNum = ((y + m + day) % 8) + 1;
-    const lowerNum = ((y + m + day + hour) % 8) + 1;
-    const changingLine = ((y + m + day + hour) % 6) + 1;   // 1..6
-    return castFromTrigrams(trigramByBagua(upperNum), trigramByBagua(lowerNum), [changingLine]);
+    const n = plumBlossomNumbers(d);
+    return plumBlossomFromNumbers(n.yearBranch, n.lunarMonth, n.lunarDay, n.hourBranch);
 }
 
 /* Manual: build a cast from a known hexagram number + optional changing lines. */

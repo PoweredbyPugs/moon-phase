@@ -165,6 +165,77 @@ export interface CycleResponse {
     natalEvents: CycleNatalEvent[];
 }
 
+/* ── Timed sky events (stations, ingresses, void-of-course, eclipses) ──
+ * Sweph-server reports each as `date` (America/New_York wall time) plus `utc`
+ * (ISO instant). Servers older than the exact-event update send only `date`,
+ * and in a different zone per endpoint — hence every `utc` is optional. */
+
+export interface StationEvent {
+    planet: string;
+    date: string;
+    utc?: string;
+    type: string;            // "Retrograde" | "Direct"
+    sign: string;
+    degreeInSign: string;
+}
+
+export interface IngressEvent {
+    planet: string;
+    date: string;
+    utc?: string;
+    fromSign: string;
+    toSign: string;
+    isRetrograde?: boolean;
+}
+
+export interface VocPeriod {
+    start: string;
+    end: string;
+    startUtc?: string;
+    endUtc?: string;
+    previousSign: string;
+    newSign?: string;
+    lastAspect: string;
+    duration: string;
+    durationHours?: number;
+}
+
+export interface EclipseEvent {
+    category?: string;
+    type: string;
+    date: string;
+    time?: string;
+    utc?: string;
+    sign?: string;
+    degreeInSign?: string;
+}
+
+export interface MajorPhase {
+    date: string;
+    utc?: string;
+    moonPhase: string;
+    moonSign: string;
+    degreeInSign?: string;
+}
+
+/* Sidebar sections, in display order. */
+export const SKY_SECTIONS = [
+    { id: 'moon',      label: 'Moon' },
+    { id: 'planets',   label: 'Planets' },
+    { id: 'aspects',   label: 'Aspects in the sky' },
+    { id: 'transits',  label: 'Transits to your chart' },
+    { id: 'upcoming',  label: 'Coming up' },
+    { id: 'ki',        label: '9 Star Ki' },
+    { id: 'hexagram',  label: 'Hexagram of the hour' },
+] as const;
+export type SkySectionId = typeof SKY_SECTIONS[number]['id'];
+
+export interface SidebarSettings {
+    hiddenSections: SkySectionId[];
+    refreshMinutes: number;      // 0 = only refresh by hand
+    upcomingDays: number;        // how far ahead "Coming up" looks
+}
+
 /* ── Settings shape ── */
 
 export interface TechniqueSettings {
@@ -173,6 +244,13 @@ export interface TechniqueSettings {
     midpoints: boolean;
     eclipses: boolean;
     dashas: boolean;
+    profections: boolean;
+    zodiacalReleasing: boolean;
+    lots: boolean;
+    stations: boolean;
+    ingresses: boolean;
+    voc: boolean;
+    personalTransits: boolean;
 }
 
 export type DayHexagramMethod = 'plum-blossom' | 'ymd-hash';
@@ -247,6 +325,7 @@ export interface MoonPluginSettings {
     knowledge: KnowledgeSettings;
     llm: LLMSettings;
     oracle: OracleSettings;
+    sidebar: SidebarSettings;
     // ── Charts ──
     trackedCharts: string[];          // saved-chart names the user cares about
     defaultChart: string;             // one of trackedCharts; used when a command needs a single chart
@@ -296,6 +375,11 @@ export const DEFAULT_SETTINGS: MoonPluginSettings = {
         dayMethod: 'plum-blossom',
         autosaveCasts: false,
     },
+    sidebar: {
+        hiddenSections: [],
+        refreshMinutes: 5,
+        upcomingDays: 30,
+    },
     llm: {
         provider: 'off',
         providers: {
@@ -326,6 +410,13 @@ export const DEFAULT_SETTINGS: MoonPluginSettings = {
         midpoints: false,
         eclipses: false,
         dashas: false,
+        profections: false,
+        zodiacalReleasing: false,
+        lots: false,
+        stations: false,
+        ingresses: false,
+        voc: false,
+        personalTransits: false,
     },
     midpointOrb: 2,
     eclipseLookaheadMonths: 12,

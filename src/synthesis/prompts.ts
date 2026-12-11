@@ -90,6 +90,72 @@ ${knowledgeBlock(opts.knowledge)}
     ];
 }
 
+/* Build an "ask the I Ching oracle" prompt: contemplative reflection on a
+ * question + cast hexagram(s), suggestive rather than directive. */
+const ORACLE_SYSTEM_PROMPT = `You are a contemplative companion reading the I Ching with a seeker.
+The seeker asked a question and the oracle responded with a hexagram cast.
+
+Your job: reflect the cast back as themes, images, tensions, and questions to sit with.
+Speak in the suggestive voice of the I Ching itself — open-ended, allusive, image-laden.
+
+Constraints:
+- DO NOT prescribe action ("you should…", "don't…", "make sure to…").
+- DO use "what if…", "consider…", "notice that…", "the figure suggests…".
+- Surface multiple possible angles when the cast is ambiguous; ambiguity is the point.
+- If a relating hexagram is present, treat the movement (primary → relating) as the heart of the reading.
+- Ground in the retrieved knowledge chunks when relevant, but synthesize — don't just quote.
+- Stay in Markdown. Brief paragraphs, no bullet lists of "interpretations."
+- End with one open question for the seeker to sit with.`;
+
+export function askOracleMessages(opts: {
+    question: string;
+    primary: { number: number; name: string; chinese: string; judgment: string; upper: string; lower: string };
+    relating?: { number: number; name: string; chinese: string; judgment: string; upper: string; lower: string } | null;
+    changingLines: number[];
+    knowledge: KnowledgeChunk[];
+}): LLMMessage[] {
+    const linesLine = opts.changingLines.length
+        ? `Changing lines: ${opts.changingLines.join(', ')} (bottom-up).`
+        : 'No changing lines — the hexagram stands as itself.';
+    const relatingBlock = opts.relating
+        ? `### Relating hexagram (the movement toward)
+**${opts.relating.number} · ${opts.relating.name} (${opts.relating.chinese})**
+Trigrams: ${opts.relating.upper} above ${opts.relating.lower}
+Judgment: ${opts.relating.judgment}`
+        : '_(No relating hexagram — situation is stable.)_';
+
+    return [
+        { role: 'system', content: ORACLE_SYSTEM_PROMPT },
+        {
+            role: 'user',
+            content: `# Question
+
+> ${opts.question.trim() || '_(no question stated — the seeker is open to whatever the oracle offers)_'}
+
+# The cast
+
+### Primary hexagram
+**${opts.primary.number} · ${opts.primary.name} (${opts.primary.chinese})**
+Trigrams: ${opts.primary.upper} above ${opts.primary.lower}
+Judgment: ${opts.primary.judgment}
+
+${linesLine}
+
+${relatingBlock}
+
+# Retrieved knowledge
+${knowledgeBlock(opts.knowledge)}
+
+# What to write
+Reflect the cast on the question. Two or three short paragraphs.
+- Start with the image the primary hexagram offers in light of the question.
+- If there are changing lines, voice what they're saying.
+- If there's a relating hexagram, name the movement.
+- End with one question for the seeker.`,
+        },
+    ];
+}
+
 /* Build a placement-interpretation prompt. */
 export function interpretPlacementMessages(opts: {
     placement: string;       // e.g. "Mars Capricorn 15˚"

@@ -3,22 +3,25 @@ import {
     TFolder, requestUrl,
 } from 'obsidian';
 
+import { MoonSkyView, SKY_VIEW_TYPE, SkySnapshot } from './src/sidebar';
+
 import {
     ASPECTS, AspectName, ASPECT_SYMBOLS,
-    AspectsResponse, ChartsListResponse, CustomCommand, CycleResponse, GenerateChartBody, HEXAGRAM_SOURCE,
+    AspectsResponse, ChartsListResponse, CustomCommand, CycleResponse, EclipseEvent, GenerateChartBody,
+    HEXAGRAM_SOURCE, IngressEvent, MajorPhase,
     MoonData, MoonPluginSettings, NatalTransitsResponse, PlanetName, PlanetsResponse,
-    PLANETS, SkyAspect,
+    PLANETS, SkyAspect, StationEvent, VocPeriod,
 } from './src/types';
 
 import {
-    buildCycleQuery, buildGenerateChartBody, enabledAspectNames, enabledPlanetNames,
-    filterNatalTransits, filterSkyAspects, formatPlanetLine, formatSkyAspectLine,
-    joinUrl, migrateSettings, moonPhaseEmoji, natalTransitQuery,
-    normalizeBaseUrl, planetGlyph,
+    buildCycleQuery, buildGenerateChartBody, eclipseTimeLabel, enabledAspectNames, enabledPlanetNames,
+    eventTimeLabel, filterNatalTransits, filterSkyAspects, formatLocalTime, formatPlanetLine,
+    formatSkyAspectLine, joinUrl, longitudeFromSign, migrateSettings, moonPhaseEmoji,
+    natalTransitQuery, normalizeBaseUrl, planetGlyph,
 } from './src/pure';
 
 import {
-    calculateKi, calculatePersonalCycle, formatKiReport,
+    calculateKi, calculateKiExact, calculatePersonalCycle, formatKiReport, KiResult,
 } from './src/techniques/ki';
 import {
     castHexagram, dayHexagram, formatCast, getHexagram, hexagramLineQuery,
@@ -34,7 +37,7 @@ import { parsePlacement } from './src/knowledge/parse';
 import { LLMProvider, NullLLMProvider } from './src/synthesis/provider';
 import { PROVIDERS, ProviderId, RegistryLLMProvider } from './src/synthesis/registry';
 import {
-    synthesizeChartReading, synthesizeDiscover, synthesizePlacement,
+    synthesizeAskOracle, synthesizeChartReading, synthesizeDiscover, synthesizePlacement,
 } from './src/synthesis/synthesize';
 import { saveMemoryRecord } from './src/synthesis/memory';
 
@@ -48,7 +51,8 @@ interface RegisteredCommand {
     id: string;
     name: string;
     group: string;
-    runner: (editor: Editor) => string | Promise<string>;
+    /* Resolves once the command has finished inserting its text. */
+    runner: (editor: Editor) => void | Promise<unknown>;
     registered: boolean;
 }
 
@@ -76,10 +80,18 @@ export default class MoonPlugin extends Plugin {
         getNatalKi: this.getNatalKi.bind(this),
         getDailyHexagram: this.getDailyHexagram.bind(this),
         getDayHexagram: this.getDayHexagram.bind(this),
+        getPlumBlossomHexagram: this.getPlumBlossomHexagram.bind(this),
         lookupHexagram: this.lookupHexagram.bind(this),
         getMidpointTransits: this.getMidpointTransits.bind(this),
         getNextEclipse: this.getNextEclipse.bind(this),
         getDashas: this.getDashas.bind(this),
+        getProfections: this.getProfections.bind(this),
+        getZodiacalReleasing: this.getZodiacalReleasing.bind(this),
+        getLots: this.getLots.bind(this),
+        getPlanetaryStations: this.getPlanetaryStations.bind(this),
+        getPlanetaryIngresses: this.getPlanetaryIngresses.bind(this),
+        getVoidOfCourseMoons: this.getVoidOfCourseMoons.bind(this),
+        getPersonalTransits: this.getPersonalTransits.bind(this),
         getCycle: this.getCycle.bind(this),
         searchKnowledge: this.searchKnowledge.bind(this),
         interpretPlacement: this.interpretPlacement.bind(this),
@@ -87,6 +99,10 @@ export default class MoonPlugin extends Plugin {
         chartReading: this.chartReading.bind(this),
         discoverPatterns: this.discoverPatterns.bind(this),
         interpretPlacementLLM: this.interpretPlacementLLM.bind(this),
+        askOracle: this.askOracle.bind(this),
+        // Sidebar
+        getSkySnapshot: this.getSkySnapshot.bind(this),
+        openSkySidebar: this.activateSkyView.bind(this),
     };
 
     async onload() {
@@ -96,6 +112,15 @@ export default class MoonPlugin extends Plugin {
 
         this.addSettingTab(new MoonSettingTab(this.app, this));
 
+        /* ── Sky sidebar ── */
+        this.registerView(SKY_VIEW_TYPE, leaf => new MoonSkyView(leaf, this));
+        this.addRibbonIcon('moon', 'Open sky sidebar', () => { void this.activateSkyView(); });
+        this.addCommand({
+            id: 'open-sky-sidebar',
+            name: 'Open Sky Sidebar',
+            callback: () => { void this.activateSkyView(); },
+        });
+
         // Expose for Templater. ObsidianMoon is the new canonical name;
         // MoonPhasePlugin is kept as an alias so existing snippets keep working.
         (window as any).ObsidianMoon = this.api;
@@ -103,17 +128,17 @@ export default class MoonPlugin extends Plugin {
 
         /* ── Phase / Moon ── */
         this.addToggleable('current-moon-phase', 'Current Moon Phase', 'Moon',
-            (editor) => { this.getCurrentMoonPhase().then(s => editor.replaceSelection(s)); });
+            (editor) => this.getCurrentMoonPhase().then(s => editor.replaceSelection(s)));
 
         this.addToggleable('current-moon-degree', 'Current Moon Degree', 'Moon',
-            (editor) => { this.getCurrentMoonDegree().then(s => editor.replaceSelection(s)); });
+            (editor) => this.getCurrentMoonDegree().then(s => editor.replaceSelection(s)));
 
         this.addToggleable('weekly-phase', 'Weekly Phase', 'Moon',
-            (editor) => { this.getWeeklyPhase().then(s => editor.replaceSelection(s)); });
+            (editor) => this.getWeeklyPhase().then(s => editor.replaceSelection(s)));
 
         /* ── Planet positions ── */
         this.addToggleable('planetary-positions', 'All Planetary Positions', 'Planets', (editor) => {
-            this.getPlanetaryData().then(data => {
+            return this.getPlanetaryData().then(data => {
                 editor.replaceSelection(data.planets.map(formatPlanetLine).join('\n'));
             }).catch(err => this.handleError(editor, 'planetary data', err));
         });
@@ -121,7 +146,7 @@ export default class MoonPlugin extends Plugin {
         for (const planetName of PLANETS) {
             this.addToggleable(`${planetName.toLowerCase()}-position`, `${planetName} Position`, 'Planets',
                 (editor) => {
-                    this.getPlanetaryData().then(data => {
+                    return this.getPlanetaryData().then(data => {
                         const planet = data.planets.find(p => p.name === planetName);
                         editor.replaceSelection(planet
                             ? formatPlanetLine(planet)
@@ -132,7 +157,7 @@ export default class MoonPlugin extends Plugin {
 
         /* ── Aspects (natal-aware when a chart is selected) ── */
         this.addToggleable('all-aspects', 'All Current Aspects', 'Aspects', (editor) => {
-            this.getEffectiveAspects().then(aspects => {
+            return this.getEffectiveAspects().then(aspects => {
                 if (aspects.length === 0) {
                     editor.replaceSelection('No significant aspects currently.');
                     return;
@@ -144,7 +169,7 @@ export default class MoonPlugin extends Plugin {
         for (const planetName of PLANETS) {
             this.addToggleable(`${planetName.toLowerCase()}-aspects`, `${planetName} Aspects`, 'Aspects',
                 (editor) => {
-                    this.getEffectiveAspects().then(aspects => {
+                    return this.getEffectiveAspects().then(aspects => {
                         const relevant = aspects.filter(a =>
                             a.planet1 === planetName || a.planet2 === planetName);
                         if (relevant.length === 0) {
@@ -171,7 +196,7 @@ export default class MoonPlugin extends Plugin {
         for (const aspectName of ['Conjunction', 'Opposition', 'Trine', 'Square', 'Sextile'] as AspectName[]) {
             this.addToggleable(`${aspectName.toLowerCase()}-aspects`, `${aspectName} Aspects`, 'Aspects',
                 (editor) => {
-                    this.getEffectiveAspects().then(aspects => {
+                    return this.getEffectiveAspects().then(aspects => {
                         const relevant = aspects.filter(a => a.aspectName === aspectName);
                         if (relevant.length === 0) {
                             editor.replaceSelection(`No ${aspectName} aspects currently.`);
@@ -188,29 +213,57 @@ export default class MoonPlugin extends Plugin {
             if (!this.settings.techniques.hexagram) {
                 new Notice('Enable "Hexagram" in the Techniques settings tab first.'); return;
             }
-            this.getDailyHexagram().then(text => editor.replaceSelection(text))
+            return this.getDailyHexagram().then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'hexagram', err));
         });
 
-        this.addToggleable('open-hexagram-modal', 'Hexagram Oracle (modal — cast / manual / day)', 'Oracle', (editor) => {
+        this.addToggleable('open-hexagram-modal', 'I Ching Oracle (modal — cast / manual / day)', 'Oracle', (editor) => {
             if (!this.settings.techniques.hexagram) {
                 new Notice('Enable "Hexagram" in the Techniques settings tab first.'); return;
             }
             new HexagramModal(this.app, this, editor).open();
         });
 
+        this.addToggleable('ask-iching-oracle', 'Ask the I Ching Oracle', 'Oracle', (editor) => {
+            if (!this.settings.techniques.hexagram) {
+                new Notice('Enable "I Ching Hexagram" in the Techniques settings tab first.'); return;
+            }
+            const selection = editor.getSelection().trim();
+            new AskOracleModal(this.app, this, editor, selection).open();
+        });
+
+        this.addToggleable('plum-blossom', 'Use Plum Blossom Technique', 'Oracle', (editor) => {
+            if (!this.settings.techniques.hexagram) {
+                new Notice('Enable "I Ching Hexagram" in the Techniques settings tab first.'); return;
+            }
+            return this.getPlumBlossomHexagram().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'plum blossom', err));
+        });
+
+        /* Right-click context menu: appears only when text is selected. */
+        this.registerEvent(this.app.workspace.on('editor-menu', (menu, editor) => {
+            if (!this.settings.techniques.hexagram) return;
+            const sel = editor.getSelection().trim();
+            if (!sel) return;
+            menu.addItem(item => item
+                .setTitle('Ask the I Ching Oracle')
+                .setIcon('sparkles')
+                .onClick(() => new AskOracleModal(this.app, this, editor, sel).open()));
+        }));
+
         this.addToggleable('todays-ki', "Today's 9 Star Ki", 'Techniques', (editor) => {
             if (!this.settings.techniques.ki) {
                 new Notice('Enable "Ki" in the Techniques settings tab first.'); return;
             }
-            editor.replaceSelection(this.getTodaysKi());
+            return this.getTodaysKi().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'Ki', err));
         });
 
         this.addToggleable('natal-ki', 'Natal 9 Star Ki (selected chart / birth date)', 'Techniques', (editor) => {
             if (!this.settings.techniques.ki) {
                 new Notice('Enable "Ki" in the Techniques settings tab first.'); return;
             }
-            this.getNatalKi().then(text => editor.replaceSelection(text))
+            return this.getNatalKi().then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'natal Ki', err));
         });
 
@@ -218,7 +271,7 @@ export default class MoonPlugin extends Plugin {
             if (!this.settings.techniques.midpoints) {
                 new Notice('Enable "Midpoints" in the Techniques settings tab first.'); return;
             }
-            this.getMidpointTransits().then(text => editor.replaceSelection(text))
+            return this.getMidpointTransits().then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'midpoint transits', err));
         });
 
@@ -226,7 +279,7 @@ export default class MoonPlugin extends Plugin {
             if (!this.settings.techniques.eclipses) {
                 new Notice('Enable "Eclipses" in the Techniques settings tab first.'); return;
             }
-            this.getNextEclipse().then(text => editor.replaceSelection(text))
+            return this.getNextEclipse().then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'next eclipse', err));
         });
 
@@ -234,8 +287,64 @@ export default class MoonPlugin extends Plugin {
             if (!this.settings.techniques.dashas) {
                 new Notice('Enable "Dashas" in the Techniques settings tab first.'); return;
             }
-            this.getDashas().then(text => editor.replaceSelection(text))
+            return this.getDashas().then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'dashas', err));
+        });
+
+        this.addToggleable('profections', 'Profections (selected chart)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.profections) {
+                new Notice('Enable "Profections" in the Techniques settings tab first.'); return;
+            }
+            return this.getProfections().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'profections', err));
+        });
+
+        this.addToggleable('zodiacal-releasing', 'Zodiacal Releasing (selected chart)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.zodiacalReleasing) {
+                new Notice('Enable "Zodiacal Releasing" in the Techniques settings tab first.'); return;
+            }
+            return this.getZodiacalReleasing().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'zodiacal releasing', err));
+        });
+
+        this.addToggleable('lots', 'Lots — Fortune & Spirit (selected chart)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.lots) {
+                new Notice('Enable "Lots" in the Techniques settings tab first.'); return;
+            }
+            return this.getLots().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'lots', err));
+        });
+
+        this.addToggleable('planetary-stations', 'Planetary Stations (this month)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.stations) {
+                new Notice('Enable "Stations" in the Techniques settings tab first.'); return;
+            }
+            return this.getPlanetaryStations().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'stations', err));
+        });
+
+        this.addToggleable('planetary-ingresses', 'Planetary Ingresses (this month)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.ingresses) {
+                new Notice('Enable "Ingresses" in the Techniques settings tab first.'); return;
+            }
+            return this.getPlanetaryIngresses().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'ingresses', err));
+        });
+
+        this.addToggleable('voc-moons', 'Void of Course Moons (this month)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.voc) {
+                new Notice('Enable "Void of Course Moons" in the Techniques settings tab first.'); return;
+            }
+            return this.getVoidOfCourseMoons().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'void of course moons', err));
+        });
+
+        this.addToggleable('personal-transits', 'Transits to Personal Planets (selected chart)', 'Techniques', (editor) => {
+            if (!this.settings.techniques.personalTransits) {
+                new Notice('Enable "Transits to Personal Planets" in the Techniques settings tab first.'); return;
+            }
+            return this.getPersonalTransits().then(text => editor.replaceSelection(text))
+                .catch(err => this.handleError(editor, 'personal transits', err));
         });
 
         this.addToggleable('plot-cycle', 'Plot Planetary Cycle (modal)', 'Cycles', (editor) => {
@@ -256,7 +365,7 @@ export default class MoonPlugin extends Plugin {
             if (!selection) {
                 new Notice('Select a placement first (e.g. "Mars Capricorn 15˚" or "♂ ♑").'); return;
             }
-            this.interpretPlacement(selection)
+            return this.interpretPlacement(selection)
                 .then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'interpretation', err));
         });
@@ -271,7 +380,7 @@ export default class MoonPlugin extends Plugin {
                 new Notice('Configure an LLM provider in the LLM settings tab first.'); return;
             }
             const file = this.app.workspace.getActiveFile();
-            this.chartReading(this.settings.defaultChart, file?.path)
+            return this.chartReading(this.settings.defaultChart, file?.path)
                 .then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'chart reading', err));
         });
@@ -284,7 +393,7 @@ export default class MoonPlugin extends Plugin {
                 new Notice('Configure an LLM provider in the LLM settings tab first.'); return;
             }
             const file = this.app.workspace.getActiveFile();
-            this.discoverPatterns(this.settings.defaultChart, file?.path)
+            return this.discoverPatterns(this.settings.defaultChart, file?.path)
                 .then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'discover', err));
         });
@@ -298,7 +407,7 @@ export default class MoonPlugin extends Plugin {
                 new Notice('Configure an LLM provider in the LLM settings tab first.'); return;
             }
             const file = this.app.workspace.getActiveFile();
-            this.interpretPlacementLLM(selection, file?.path)
+            return this.interpretPlacementLLM(selection, file?.path)
                 .then(text => editor.replaceSelection(text))
                 .catch(err => this.handleError(editor, 'LLM interpretation', err));
         });
@@ -315,6 +424,7 @@ export default class MoonPlugin extends Plugin {
     }
 
     onunload() {
+        if (this.skyRefreshTimer !== null) window.clearTimeout(this.skyRefreshTimer);
         try {
             delete (window as any).ObsidianMoon;
             delete (window as any).MoonPhasePlugin;
@@ -341,14 +451,16 @@ export default class MoonPlugin extends Plugin {
      * can list it; respects `settings.disabledCommands` to skip registration
      * for ones the user has turned off (takes effect on next reload). */
     private addToggleable(id: string, name: string, group: string,
-                          editorCallback: (editor: Editor) => void) {
+                          editorCallback: (editor: Editor) => void | Promise<unknown>) {
         const disabled = this.settings.disabledCommands.includes(id);
         this.commandRegistry.push({
             id, name, group, registered: !disabled,
-            runner: (editor: Editor) => { editorCallback(editor); return ''; },
+            // Callbacks return their promise so a custom command can wait
+            // for one step's text to land before starting the next.
+            runner: (editor: Editor) => editorCallback(editor),
         });
         if (disabled) return;
-        this.addCommand({ id, name, editorCallback });
+        this.addCommand({ id, name, editorCallback: (editor: Editor) => { void editorCallback(editor); } });
     }
 
     /** Register all user-defined custom commands at load time.
@@ -373,9 +485,9 @@ export default class MoonPlugin extends Plugin {
                                 editor.replaceSelection(`_(skipped: ${step.commandId} not available)_\n\n`);
                                 continue;
                             }
-                            await Promise.resolve(entry.runner(editor));
-                            // The runner already inserted at cursor via editor.replaceSelection;
-                            // insert a separator before the next step
+                            // Wait for the step to insert its text at the cursor, then
+                            // add a separator before the next step.
+                            await entry.runner(editor);
                             const sep = cmd.separator || '\n\n';
                             if (sep) editor.replaceSelection(sep);
                         }
@@ -415,6 +527,37 @@ export default class MoonPlugin extends Plugin {
 
     async saveSettings() {
         await this.saveData(this.settings);
+        this.refreshSkyViews();
+    }
+
+    /* ── Sky sidebar ── */
+
+    /** Reveal the sky sidebar, opening it in the right sidebar if it isn't open yet. */
+    async activateSkyView(): Promise<void> {
+        const { workspace } = this.app;
+        let leaf = workspace.getLeavesOfType(SKY_VIEW_TYPE)[0];
+        if (!leaf) {
+            const right = workspace.getRightLeaf(false);
+            if (!right) return;
+            leaf = right;
+            await leaf.setViewState({ type: SKY_VIEW_TYPE, active: true });
+        }
+        workspace.revealLeaf(leaf);
+    }
+
+    private skyRefreshTimer: number | null = null;
+
+    /** Re-fetch every open sky sidebar after a settings change. Debounced,
+     * because text settings save on every keystroke. */
+    refreshSkyViews(): void {
+        if (this.skyRefreshTimer !== null) window.clearTimeout(this.skyRefreshTimer);
+        this.skyRefreshTimer = window.setTimeout(() => {
+            this.skyRefreshTimer = null;
+            for (const leaf of this.app.workspace.getLeavesOfType(SKY_VIEW_TYPE)) {
+                const view = leaf.view;
+                if (view instanceof MoonSkyView) void view.refresh();
+            }
+        }, 400);
     }
 
     /* ── HTTP via requestUrl (no CORS preflight from app:// origin) ── */
@@ -484,22 +627,51 @@ export default class MoonPlugin extends Plugin {
 
     /* ── Techniques ── */
 
-    /** Pure-TS: today's 9 Star Ki sequence. */
-    getTodaysKi(): string {
-        return formatKiReport(calculateKi(new Date()));
+    /** Today's 9 Star Ki sequence. */
+    async getTodaysKi(): Promise<string> {
+        return formatKiReport(await this.currentKi());
     }
 
-    /** Pure-TS: natal Ki + personal cycle for the day. Uses settings.birthDate
-     * (falls back to fetching the selected chart's birth date from Helios). */
+    /** Ki for this moment. The Ki year and month turn at solar terms, so the
+     * Sun's position decides them; if the server can't be reached we fall
+     * back to the fixed calendar boundaries (and the report says so). */
+    async currentKi(now: Date = new Date()): Promise<KiResult> {
+        try {
+            const data = await this.req<PlanetsResponse>('/planets-now');
+            const sun = data.planets.find(p => p.name === 'Sun');
+            const lon = sun
+                ? (typeof sun.longitude === 'number' ? sun.longitude : longitudeFromSign(sun.sign, sun.degreeInSign))
+                : null;
+            if (lon !== null) return calculateKiExact(now, lon);
+        } catch (err) {
+            console.warn('obsidian-moon: Sun position unavailable, using calendar Ki boundaries', err);
+        }
+        return calculateKi(now);
+    }
+
+    /** Natal Ki + personal cycle for the day. Uses settings.birthDate (falls
+     * back to the default chart's birth date). When the default chart is the
+     * same birth, its natal Sun gives the exact Ki — which matters for anyone
+     * born on a day a Ki month or year turns. */
     async getNatalKi(): Promise<string> {
-        const birthIso = this.settings.birthDate || await this.fetchChartBirthDate();
+        const chart = this.settings.defaultChart
+            ? await this.getNatalChart().catch(() => null) as any
+            : null;
+        const chartDate: string = chart?.birthData?.date ?? '';
+        const birthIso = this.settings.birthDate || chartDate;
         if (!birthIso) {
             throw new Error('Set Birth Date in settings, or pick a saved chart that has one.');
         }
         const [y, m, d] = birthIso.split('-').map(Number);
         const birth = new Date(y, m - 1, d);
-        const natal = calculateKi(birth);
-        const cycle = calculatePersonalCycle(natal.yearKi, new Date());
+        const natalSun = chartDate === birthIso
+            ? (chart?.planets as Array<{ name: string; sign: string; degreeInSign: string }> | undefined)
+                ?.find(p => p.name === 'Sun')
+            : undefined;
+        const natalSunLon = natalSun ? longitudeFromSign(natalSun.sign, natalSun.degreeInSign) : null;
+        const natal = natalSunLon !== null ? calculateKiExact(birth, natalSunLon) : calculateKi(birth);
+        const now = new Date();
+        const cycle = calculatePersonalCycle(natal.yearKi, now, await this.currentKi(now));
         return [
             `# Natal 9 Star Ki — born ${birthIso}`,
             '',
@@ -515,11 +687,19 @@ export default class MoonPlugin extends Plugin {
      * also includes the configured hexagram source's interpretation chunks
      * (defaults to "Gnostic Book of Changes" by James DeKorne / Michael Servetus). */
     async getDailyHexagram(): Promise<string> {
-        const cast = castHexagram();
+        return this.hexagramMarkdown(castHexagram());
+    }
+
+    /** Plum Blossom (Mei Hua Yi Shu) — derive a hexagram from the current
+     * moment instead of casting coins. Year+month+day for the upper trigram,
+     * year+month+day+hour for the lower + the (single) changing line. */
+    async getPlumBlossomHexagram(date: Date = new Date()): Promise<string> {
+        return this.hexagramMarkdown(dayHexagram(date, 'plum-blossom'));
+    }
+
+    private async hexagramMarkdown(cast: HexagramCast): Promise<string> {
         const base = formatCast(cast);
-        if (!this.knowledge.isConfigured() || !HEXAGRAM_SOURCE) {
-            return base;
-        }
+        if (!this.knowledge.isConfigured() || !HEXAGRAM_SOURCE) return base;
         try {
             const sourceTitle = HEXAGRAM_SOURCE;
             const primary = await this.lookupHexagramText(cast.primary.number, cast.primary.name, sourceTitle);
@@ -527,12 +707,8 @@ export default class MoonPlugin extends Plugin {
                 ? await this.lookupHexagramText(cast.relating.number, cast.relating.name, sourceTitle)
                 : null;
             const sections: string[] = [base];
-            if (primary) {
-                sections.push('', `## From ${sourceTitle} — Hexagram ${cast.primary.number}`, '', primary);
-            }
-            if (relating) {
-                sections.push('', `## From ${sourceTitle} — Relating: Hexagram ${cast.relating!.number}`, '', relating);
-            }
+            if (primary) sections.push('', `## From ${sourceTitle} — Hexagram ${cast.primary.number}`, '', primary);
+            if (relating) sections.push('', `## From ${sourceTitle} — Relating: Hexagram ${cast.relating!.number}`, '', relating);
             return sections.join('\n');
         } catch (err) {
             console.warn('obsidian-moon: hexagram knowledge lookup failed', err);
@@ -600,13 +776,12 @@ export default class MoonPlugin extends Plugin {
         end.setMonth(end.getMonth() + this.settings.eclipseLookaheadMonths);
         const startIso = start.toISOString().slice(0, 10);
         const endIso = end.toISOString().slice(0, 10);
-        const data = await this.req<{ eclipses?: Array<{ date: string; time?: string; type: string; sign?: string; degreeInSign?: string }> }>(
+        const data = await this.req<{ eclipses?: EclipseEvent[] }>(
             `/eclipses?start=${startIso}&end=${endIso}`);
         const first = data?.eclipses?.[0];
         if (!first) return `No eclipses in the next ${this.settings.eclipseLookaheadMonths} months.`;
         const where = first.sign && first.degreeInSign ? ` at ${first.degreeInSign}˚ ${first.sign}` : '';
-        const when = first.time ? `${first.date} ${first.time}` : first.date;
-        return `Next eclipse: ${first.type} on ${when}${where}.`;
+        return `Next eclipse: ${first.type} on ${eclipseTimeLabel(first)}${where}.`;
     }
 
     /* ── Knowledge ── */
@@ -697,6 +872,39 @@ export default class MoonPlugin extends Plugin {
         return body;
     }
 
+    /** Run a fresh I Ching cast against a question and ask the LLM to reflect
+     * it back contemplatively. Returns the LLM body; the cast itself is
+     * passed back through `castOut` for callers that want to render both. */
+    async askOracle(question: string, opts?: {
+        sourceNote?: string;
+        castOut?: { cast?: HexagramCast };
+    }): Promise<string> {
+        const cast = castHexagram();
+        if (opts?.castOut) opts.castOut.cast = cast;
+        if (!this.llm.isConfigured()) {
+            return '_(Configure an LLM provider in Settings → LLM to see an interpretation.)_';
+        }
+        const body = await synthesizeAskOracle(this.synthDeps(), {
+            question,
+            primary: cast.primary,
+            relating: cast.relating,
+            changingLines: cast.changingLines,
+        });
+        await this.saveMemory({
+            chart: this.settings.defaultChart,
+            kind: 'ask-oracle',
+            sourceNote: opts?.sourceNote,
+            question,
+            cast: {
+                primary: cast.primary.number,
+                relating: cast.relating?.number ?? null,
+                changingLines: cast.changingLines,
+            },
+            body,
+        });
+        return body;
+    }
+
     private async saveMemory(record: Omit<Parameters<typeof saveMemoryRecord>[2], 'timestamp'>): Promise<void> {
         if (!this.settings.llm.memoryFolder) return;
         try {
@@ -736,20 +944,264 @@ export default class MoonPlugin extends Plugin {
     async getDashas(chartName?: string, levels = 2): Promise<string> {
         const name = (chartName ?? this.settings.defaultChart).trim();
         if (!name) throw new Error('Pick a saved chart in Natal Chart settings first.');
-        const data = await this.req<{ dashas?: Array<{ planet: string; start: string; end: string; sub?: any[] }> }>(
-            `/dashas/${encodeURIComponent(name)}?levels=${levels}`);
+        const data = await this.req<{
+            dashas?: Array<{ planet: string; start: string; end: string; sub?: any[] }>;
+            ayanamsa?: { mode: string; value: number };
+        }>(`/dashas/${encodeURIComponent(name)}?levels=${levels}`);
         const rows = data?.dashas ?? [];
         if (rows.length === 0) return `No dasha data for ${name}.`;
-        return [`# Vimshottari dashas for ${name}`, '', ...rows.map(r =>
-            `- **${r.planet}** ${r.start} → ${r.end}`)].join('\n');
+        const today = new Date().toISOString().slice(0, 10);
+        const lines = [`# Vimshottari dashas for ${name}`, ''];
+        if (data.ayanamsa) {
+            lines.push(`*Sidereal Moon, ${data.ayanamsa.mode} ayanamsa (${data.ayanamsa.value.toFixed(2)}°).*`, '');
+        } else {
+            // Servers before the sidereal fix counted the nakshatra from the
+            // tropical Moon, which puts every period in the wrong place.
+            lines.push('> ⚠️ This Sweph-server counts dashas from the tropical Moon, so these periods are wrong. Update Sweph-server to get sidereal (Lahiri) dashas.', '');
+        }
+        lines.push(...rows.map(r =>
+            `- **${r.planet}** ${r.start} → ${r.end}${r.start <= today && today < r.end ? ' ← now' : ''}`));
+        return lines.join('\n');
     }
 
-    private async fetchChartBirthDate(): Promise<string> {
-        if (!this.settings.defaultChart) return '';
-        try {
-            const chart = await this.getNatalChart() as any;
-            return chart?.birthData?.date ?? '';
-        } catch { return ''; }
+    /** Helios: annual profections for a stored chart. */
+    async getProfections(chartName?: string): Promise<string> {
+        const name = (chartName ?? this.settings.defaultChart).trim();
+        if (!name) throw new Error('Pick a saved chart in Natal Chart settings first.');
+        const data = await this.req<{
+            currentAge?: number;
+            profection?: {
+                activatedHouse: number; profectedSign: string; lordOfYear: string;
+                yearType?: { type: string; theme: string }; houseTheme?: string; note?: string;
+            };
+            lordOfYearNatal?: { sign: string; house: number };
+        }>(`/profections/${encodeURIComponent(name)}`);
+        const p = data?.profection;
+        if (!p) return `No profection data for ${name}.`;
+        const lon = data.lordOfYearNatal;
+        const lonLine = lon ? ` (natal in ${lon.sign}, house ${lon.house})` : '';
+        const lines = [
+            `# Profections — ${name}${data.currentAge !== undefined ? ` (age ${data.currentAge})` : ''}`,
+            '',
+            `- **Activated house**: ${p.activatedHouse} (${p.profectedSign})`,
+            `- **Lord of the year**: ${p.lordOfYear}${lonLine}`,
+        ];
+        if (p.yearType) lines.push(`- **Year type**: ${p.yearType.type} — ${p.yearType.theme}`);
+        if (p.houseTheme) lines.push(`- **House theme**: ${p.houseTheme}`);
+        return lines.join('\n');
+    }
+
+    /** Helios: Zodiacal Releasing L1/L2 from Lot of Spirit (default) or Fortune. */
+    async getZodiacalReleasing(chartName?: string, lot: 'spirit' | 'fortune' = 'spirit'): Promise<string> {
+        const name = (chartName ?? this.settings.defaultChart).trim();
+        if (!name) throw new Error('Pick a saved chart in Natal Chart settings first.');
+        const data = await this.req<{
+            lot?: { name: string; sign: string; ruler: string };
+            activePeriod?: {
+                period: number; sign: string; ruler: string;
+                startYear: number; endYear: number; duration: number;
+                yearsRemaining?: string; percentComplete?: string;
+                startDate?: string; endDate?: string;
+            };
+            l2?: {
+                activePeriod?: {
+                    sign: string; ruler: string; monthsRemaining?: string; duration?: number;
+                    startDate?: string; endDate?: string;
+                };
+                isLoosingBond?: boolean;
+                isPeakPeriod?: boolean;
+                loosingAt?: string | null;
+            };
+        }>(`/zr/${encodeURIComponent(name)}?lot=${lot}`);
+        const a1 = data?.activePeriod;
+        if (!a1) return `No ZR data for ${name}.`;
+        const pct = a1.percentComplete ? `, ${a1.percentComplete}% complete` : '';
+        const remain = a1.yearsRemaining ? `, ${a1.yearsRemaining}y remaining` : '';
+        // Newer servers send real dates (360-day years); older ones only ages
+        // counted in calendar years, which drift from the traditional periods.
+        const exact = !!(a1.startDate && a1.endDate);
+        const span = exact
+            ? `${a1.startDate!.slice(0, 10)} → ${a1.endDate!.slice(0, 10)}`
+            : `age ${a1.startYear}–${a1.endYear}`;
+        const lines = [
+            `# Zodiacal Releasing — Lot of ${data.lot?.name ?? lot} for ${name}`,
+            '',
+            `- **L1 (${a1.duration}-year period)**: ${a1.sign} / ${a1.ruler} (${span}${pct}${remain})`,
+        ];
+        const l2 = data.l2?.activePeriod;
+        if (l2) {
+            const until = l2.endDate ? `, until ${l2.endDate.slice(0, 10)}` : '';
+            const monRem = l2.monthsRemaining ? `, ${l2.monthsRemaining}mo remaining` : '';
+            const peak = exact && data.l2?.isPeakPeriod ? ' ⭐ peak' : '';
+            lines.push(`- **L2 sub-period**: ${l2.sign} / ${l2.ruler}${peak}${until}${monRem}`);
+        }
+        if (data.l2?.isLoosingBond) lines.push('- ⚠️ **Loosing of the Bond** in progress.');
+        else if (data.l2?.loosingAt && data.l2.loosingAt.slice(0, 10) > new Date().toISOString().slice(0, 10)) {
+            lines.push(`- Loosing of the Bond on ${data.l2.loosingAt.slice(0, 10)}.`);
+        }
+        if (!exact) {
+            lines.push('', '> ⚠️ This Sweph-server counts these periods in calendar years, not the 360-day years of the tradition, so the dates run late. Update Sweph-server for exact periods.');
+        }
+        return lines.join('\n');
+    }
+
+    /** Helios: Hellenistic Lots (Fortune + Spirit) read off the stored chart. */
+    async getLots(chartName?: string): Promise<string> {
+        const name = (chartName ?? this.settings.defaultChart).trim();
+        if (!name) throw new Error('Pick a saved chart in Natal Chart settings first.');
+        const data = await this.req<{
+            lots?: {
+                fortune?: { sign: string; degreeInSign: string; ruler: string };
+                spirit?: { sign: string; degreeInSign: string; ruler: string };
+            };
+        }>(`/chart/${encodeURIComponent(name)}`);
+        const f = data?.lots?.fortune;
+        const s = data?.lots?.spirit;
+        if (!f || !s) return `No lots data for ${name}.`;
+        return [
+            `# Lots — ${name}`,
+            '',
+            `- **Fortune**: ${f.degreeInSign}° ${f.sign} (ruler: ${f.ruler})`,
+            `- **Spirit**: ${s.degreeInSign}° ${s.sign} (ruler: ${s.ruler})`,
+        ].join('\n');
+    }
+
+    /** Helios: upcoming retrograde / direct stations in a window. */
+    async getPlanetaryStations(timeframe: 'day' | 'week' | 'month' = 'month'): Promise<string> {
+        const data = await this.req<{ stations?: StationEvent[] }>(
+            `/planetary-stations?timeframe=${timeframe}`);
+        const rows = data?.stations ?? [];
+        if (rows.length === 0) return `No planetary stations this ${timeframe}.`;
+        return [`# Planetary stations (this ${timeframe})`, '', ...rows.map(r =>
+            `- **${r.planet}** ${r.type} on ${eventTimeLabel(r, 'UTC')} — ${r.degreeInSign}° ${r.sign}`)].join('\n');
+    }
+
+    /** Helios: upcoming sign changes in a window. */
+    async getPlanetaryIngresses(timeframe: 'day' | 'week' | 'month' = 'month'): Promise<string> {
+        const data = await this.req<{ ingresses?: IngressEvent[] }>(
+            `/planetary-ingresses?timeframe=${timeframe}`);
+        const rows = data?.ingresses ?? [];
+        if (rows.length === 0) return `No planetary ingresses this ${timeframe}.`;
+        return [`# Planetary ingresses (this ${timeframe})`, '', ...rows.map(r =>
+            `- **${r.planet}**: ${r.fromSign} → ${r.toSign} on ${eventTimeLabel(r, 'UTC')}`)].join('\n');
+    }
+
+    /** Helios: void-of-course moon periods in a window. */
+    async getVoidOfCourseMoons(timeframe: 'day' | 'week' | 'month' = 'month'): Promise<string> {
+        const data = await this.req<{ voidOfCourseMoons?: VocPeriod[] }>(
+            `/void-of-course-moons?timeframe=${timeframe}`);
+        const rows = data?.voidOfCourseMoons ?? [];
+        if (rows.length === 0) return `No void-of-course moons this ${timeframe}.`;
+        const lines = [`# Void of Course Moons (this ${timeframe})`, ''];
+        if (rows.some(r => !r.startUtc)) {
+            // Servers before the exact-event update reported every void as a
+            // half-hour sliver before the sign change.
+            lines.push('> ⚠️ This Sweph-server predates the void-of-course fix; these periods are not reliable. Update Sweph-server.', '');
+        }
+        lines.push(...rows.map(r => {
+            const start = r.startUtc ? formatLocalTime(r.startUtc) : `${r.start} UTC`;
+            const end = r.endUtc ? formatLocalTime(r.endUtc) : `${r.end} UTC`;
+            const signs = r.newSign ? `${r.previousSign}→${r.newSign}` : r.previousSign;
+            return `- ${start} → ${end} (${r.duration}) — ${signs}; last aspect: ${r.lastAspect}`;
+        }));
+        return lines.join('\n');
+    }
+
+    /** Helios: current transits filtered to natal personal planets (Sun/Moon/Mercury/Venus/Mars). */
+    async getPersonalTransits(chartName?: string): Promise<string> {
+        const name = (chartName ?? this.settings.defaultChart).trim();
+        if (!name) throw new Error('Pick a saved chart in Natal Chart settings first.');
+        const data = await this.req<{
+            transits?: Array<{
+                transit: { planet: string; sign: string; degree: string };
+                natal: { planet: string; sign: string; degree: string; house: number };
+                aspect: string; symbol?: string; orb: string; phase?: string; isExact?: boolean;
+            }>;
+        }>(`/transits/${encodeURIComponent(name)}/now?major=true&orb=3`);
+        const PERSONAL = new Set(['Sun', 'Moon', 'Mercury', 'Venus', 'Mars']);
+        const rows = (data?.transits ?? []).filter(t => PERSONAL.has(t.natal?.planet));
+        if (rows.length === 0) return `No major transits to personal planets for ${name} right now.`;
+        return [`# Transits to personal planets — ${name}`, '', ...rows.map(t => {
+            const sym = t.symbol ?? t.aspect;
+            // The server's isExact flag only means "within a degree"; `phase`
+            // carries the real applying / separating / exact state.
+            const phase = t.phase ?? (t.isExact ? 'within 1°' : 'transiting');
+            return `- ${t.transit.planet} ${sym} natal ${t.natal.planet} (orb ${t.orb}°, ${phase})`;
+        })].join('\n');
+    }
+
+    /** Everything the sky sidebar shows, fetched in one pass. Each part is
+     * fetched independently: a part that fails is left out and its message is
+     * recorded under `errors`, so one bad endpoint never blanks the panel. */
+    async getSkySnapshot(now: Date = new Date()): Promise<SkySnapshot> {
+        const snap: SkySnapshot = { fetchedAt: now.getTime(), chartName: this.settings.defaultChart, errors: {} };
+        const hidden = new Set<string>(this.settings.sidebar.hiddenSections);
+        const part = async <T>(key: string, wanted: boolean, run: () => Promise<T>, store: (v: T) => void) => {
+            if (!wanted) return;
+            try { store(await run()); }
+            catch (err: any) { snap.errors[key] = err?.message ?? String(err); }
+        };
+        const day = (offset: number) => {
+            const d = new Date(now);
+            d.setDate(d.getDate() + offset);
+            return isoDate(d);
+        };
+        const ahead = Math.max(1, this.settings.sidebar.upcomingDays || 30);
+        const wantMoon = !hidden.has('moon');
+        const wantUpcoming = !hidden.has('upcoming');
+
+        await Promise.all([
+            // The Sun's position also sets the Ki, so planets are always fetched.
+            part('planets', true, () => this.req<PlanetsResponse>('/planets-now'), data => {
+                snap.planets = data.planets;
+                const sun = data.planets.find(p => p.name === 'Sun');
+                const lon = sun
+                    ? (typeof sun.longitude === 'number' ? sun.longitude : longitudeFromSign(sun.sign, sun.degreeInSign))
+                    : null;
+                snap.ki = lon !== null ? calculateKiExact(now, lon) : calculateKi(now);
+            }),
+            part('moon', wantMoon, () => this.getMoonData(), v => { snap.moon = v; }),
+            part('nextPhase', wantMoon, () => this.getNextMajorPhase(now), v => { snap.nextPhase = v ?? undefined; }),
+            part('voc', wantMoon, () => this.req<{ voidOfCourseMoons?: VocPeriod[] }>(
+                `/void-of-course-moons?start=${day(-1)}&end=${day(4)}`),
+                v => { snap.voc = v?.voidOfCourseMoons ?? []; }),
+            part('aspects', !hidden.has('aspects'), () => this.getAspectsData(), v => { snap.aspects = v.aspects; }),
+            part('transits', !hidden.has('transits') && !!this.settings.defaultChart,
+                () => this.getNatalTransits(), v => { snap.transits = v.transits; }),
+            part('stations', wantUpcoming, () => this.req<{ stations?: StationEvent[] }>(
+                `/planetary-stations?start=${day(0)}&end=${day(ahead)}`),
+                v => { snap.stations = v?.stations ?? []; }),
+            part('ingresses', wantUpcoming, () => this.req<{ ingresses?: IngressEvent[] }>(
+                `/planetary-ingresses?start=${day(0)}&end=${day(ahead)}`),
+                v => { snap.ingresses = (v?.ingresses ?? []).filter(i => i.planet !== 'Moon'); }),
+            part('eclipses', wantUpcoming, () => this.req<{ eclipses?: EclipseEvent[] }>(
+                `/eclipses?start=${day(0)}&end=${day(ahead)}`),
+                v => { snap.eclipses = v?.eclipses ?? []; }),
+        ]);
+
+        if (!snap.ki) snap.ki = calculateKi(now);
+        if (!hidden.has('hexagram')) snap.hexagram = dayHexagram(now, 'plum-blossom');
+        return snap;
+    }
+
+    /** The next exact major phase after `now`: this week's if one is still
+     * ahead, otherwise next week's. */
+    async getNextMajorPhase(now: Date = new Date()): Promise<MajorPhase | null> {
+        const ahead = (phases: MajorPhase[] | undefined) =>
+            (phases ?? []).find(p => p.utc && Date.parse(p.utc) > now.getTime()) ?? null;
+        type Week = MajorPhase & { phases?: MajorPhase[]; inWeek?: boolean };
+        const thisWeek = await this.req<Week>('/weekly-major-phase');
+        const found = ahead(thisWeek?.phases);
+        if (found) return found;
+        // No phase left this week. With inWeek === false the server has
+        // already looked ahead and the top-level fields are the next phase.
+        if (thisWeek && thisWeek.inWeek === false && thisWeek.utc && Date.parse(thisWeek.utc) > now.getTime()) {
+            return thisWeek;
+        }
+        const next = new Date(now);
+        next.setDate(next.getDate() + 7);
+        const nextWeek = await this.req<Week>(`/weekly-major-phase?date=${isoDate(next)}`);
+        return ahead(nextWeek?.phases) ?? (nextWeek?.utc && Date.parse(nextWeek.utc) > now.getTime() ? nextWeek : null);
     }
 
     async getWeeklyMajorPhase(): Promise<{ date: string; moonPhase: string; moonSign: string } | null> {
@@ -891,7 +1343,7 @@ class MoonSettingTab extends PluginSettingTab {
             'This plugin is a thin client — all the actual ephemeris math happens on a separate ' +
             '<a href="https://github.com/PoweredbyPugs/Astrology-Server" target="_blank">Node service</a>. ' +
             'Run <code>docker compose up -d --build</code> from that repo, then point the ' +
-            'Server URL below at it. The same server also powers the Stella MCP, if you use that.';
+            'Server URL below at it.';
 
         const li2 = list.createEl('li');
         li2.innerHTML =
@@ -916,7 +1368,7 @@ class MoonSettingTab extends PluginSettingTab {
 
         new Setting(c)
             .setName('Server URL')
-            .setDesc('Where the Astrology Server is reachable (e.g. http://baratie:3000 on the tailnet, or http://localhost:3000 locally).')
+            .setDesc('Where the Astrology Server is reachable — probably http://localhost:3000 unless you run it on a different host.')
             .addText(text => text
                 .setPlaceholder('http://localhost:3000')
                 .setValue(this.plugin.settings.serverUrl)
@@ -1280,37 +1732,29 @@ class MoonSettingTab extends PluginSettingTab {
     private renderTechniques(c: HTMLElement) {
         c.createEl('p', {
             cls: 'moon-tab-intro',
-            text: 'Toggle additional astrological / divinatory techniques. Disabled techniques are hidden from the command palette. Ki and Hexagram run entirely client-side; midpoints / eclipses / dashas hit the Sweph server.',
+            text: 'Toggle additional techniques. Disabled techniques are hidden from the command palette. Western timing techniques call the Astrology Server; Eastern and divinatory techniques run client-side.',
         });
 
+        /* ── Western Timing ─────────────────────────────── */
+        c.createEl('h3', { text: 'Western Timing' });
+
         new Setting(c)
-            .setName('9 Star Ki')
-            .setDesc('Today\'s Ki cascade (year/month/third) and natal Ki personal-cycle commands. Pure-TS, no server call.')
+            .setName('Profections')
+            .setDesc('Annual profections — Lord of the Year, activated house, 12-year cycle. Hellenistic timing.')
             .addToggle(t => t
-                .setValue(this.plugin.settings.techniques.ki)
+                .setValue(this.plugin.settings.techniques.profections)
                 .onChange(async (v) => {
-                    this.plugin.settings.techniques.ki = v;
+                    this.plugin.settings.techniques.profections = v;
                     await this.plugin.saveSettings();
                 }));
 
         new Setting(c)
-            .setName('Birth date for natal Ki')
-            .setDesc('YYYY-MM-DD. Only used when no saved chart is selected. Optional.')
-            .addText(t => t
-                .setPlaceholder('1986-05-01')
-                .setValue(this.plugin.settings.birthDate)
-                .onChange(async (v) => {
-                    this.plugin.settings.birthDate = v.trim();
-                    await this.plugin.saveSettings();
-                }));
-
-        new Setting(c)
-            .setName('I Ching Hexagram')
-            .setDesc('Three-coin cast → primary hexagram + relating hexagram (if changing lines). Pure-TS.')
+            .setName('Zodiacal Releasing')
+            .setDesc('L1 and L2 periods from the Lot of Spirit (default) or Fortune. Hellenistic time-lord technique from Vettius Valens.')
             .addToggle(t => t
-                .setValue(this.plugin.settings.techniques.hexagram)
+                .setValue(this.plugin.settings.techniques.zodiacalReleasing)
                 .onChange(async (v) => {
-                    this.plugin.settings.techniques.hexagram = v;
+                    this.plugin.settings.techniques.zodiacalReleasing = v;
                     await this.plugin.saveSettings();
                 }));
 
@@ -1359,21 +1803,115 @@ class MoonSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(c)
-            .setName('Vimshottari Dashas')
-            .setDesc('Vedic Vimshottari dasha periods for a saved chart, derived from the natal Moon\'s nakshatra.')
+            .setName('Lots (Fortune & Spirit)')
+            .setDesc('Hellenistic Lots of Fortune and Spirit — sect-correct, computed at chart generation. Toggle exposes a "lots" insert command.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.lots)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.lots = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(c)
+            .setName('Planetary Stations')
+            .setDesc('Upcoming retrograde / direct stations in the configured window.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.stations)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.stations = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(c)
+            .setName('Planetary Ingresses')
+            .setDesc('Upcoming sign changes for each planet — when something enters a new sign.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.ingresses)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.ingresses = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(c)
+            .setName('Void of Course Moons')
+            .setDesc('Moon VOC periods — start, end, duration, and the last aspect before the Moon leaves the sign.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.voc)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.voc = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(c)
+            .setName('Transits to Personal Planets')
+            .setDesc('Current major transits filtered to natal Sun, Moon, Mercury, Venus, and Mars.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.personalTransits)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.personalTransits = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        /* ── Eastern ─────────────────────────────────────── */
+        c.createEl('h3', { text: 'Eastern' });
+
+        new Setting(c)
+            .setName('9 Star Ki')
+            .setDesc('Today\'s Ki cascade (year/month/third) and natal Ki personal-cycle commands. Pure-TS, no server call.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.ki)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.ki = v;
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(c)
+            .setName('Birth date for natal Ki')
+            .setDesc('YYYY-MM-DD. Only used when no saved chart is selected. Optional.')
+            .addText(t => t
+                .setPlaceholder('1986-05-01')
+                .setValue(this.plugin.settings.birthDate)
+                .onChange(async (v) => {
+                    this.plugin.settings.birthDate = v.trim();
+                    await this.plugin.saveSettings();
+                }));
+
+        new Setting(c)
+            .setName('Vimshottari Dashas (Vedic)')
+            .setDesc('Vedic dasha periods for a saved chart, derived from the natal Moon\'s nakshatra.')
             .addToggle(t => t
                 .setValue(this.plugin.settings.techniques.dashas)
                 .onChange(async (v) => {
                     this.plugin.settings.techniques.dashas = v;
                     await this.plugin.saveSettings();
                 }));
+
+        /* ── Divination ──────────────────────────────────── */
+        c.createEl('h3', { text: 'Divination' });
+
+        const hexSetting = new Setting(c)
+            .setName('I Ching Hexagram')
+            .setDesc('Three-coin cast → primary hexagram + relating hexagram (if changing lines). Pure-TS. Configure cast method and journal folder in the Oracle tab.')
+            .addToggle(t => t
+                .setValue(this.plugin.settings.techniques.hexagram)
+                .onChange(async (v) => {
+                    this.plugin.settings.techniques.hexagram = v;
+                    await this.plugin.saveSettings();
+                }));
+        hexSetting.addExtraButton(btn => btn
+            .setIcon('settings')
+            .setTooltip('Open Oracle tab for I Ching details')
+            .onClick(() => {
+                this.activeTab = 'oracle';
+                this.display();
+            }));
     }
 
     /* ── Oracle ── */
     private renderOracle(c: HTMLElement) {
         c.createEl('p', {
             cls: 'moon-tab-intro',
-            text: 'Divination tools. Currently I Ching via the Hexagram Oracle modal; Tarot is on the roadmap. Interpretations are pulled from the configured source in your knowledge graph (default: the Gnostic Book of Changes by James DeKorne / Michael Servetus — public-domain at jamesdekorne.com).',
+            text: 'Divination tools. Currently I Ching via the I Ching Oracle modal; Tarot is on the roadmap. Interpretations are pulled from the configured source in your knowledge graph (default: the Gnostic Book of Changes by James DeKorne / Michael Servetus — public-domain at jamesdekorne.com).',
         });
 
         c.createEl('h3', { text: 'I Ching' });
@@ -2007,7 +2545,7 @@ class KnowledgeSearchModal extends Modal {
 }
 
 /* ──────────────────────────────────────────────────────────────────────── *
- * Hexagram Oracle modal — Cast / Manual / Day, with line-by-line drill-down
+ * I Ching Oracle modal — Cast / Manual / Day, with line-by-line drill-down
  * sourced from the configured oracle (default: Gnostic Book of Changes)
  * ──────────────────────────────────────────────────────────────────────── */
 
@@ -2034,7 +2572,7 @@ class HexagramModal extends Modal {
     onOpen() {
         const { contentEl } = this;
         contentEl.empty();
-        contentEl.createEl('h2', { text: 'Hexagram Oracle' });
+        contentEl.createEl('h2', { text: 'I Ching Oracle' });
 
         /* ── Question (optional) ── */
         const questionWrap = contentEl.createDiv({ cls: 'moon-hex-question' });
@@ -2389,6 +2927,181 @@ ${knowledge || '_(no chunks retrieved)_'}`;
                 placement: `Hexagram ${this.cast.primary.number} (${this.mode} mode)`,
                 notes: this.question.trim() || undefined,
                 body: `${this.question.trim() ? `**Question:** ${this.question.trim()}\n\n` : ''}${formatCast(this.cast)}`,
+            });
+            if (btn) { new Notice('Saved to journal.'); btn.disabled = false; btn.setText('Save to journal'); }
+        } catch (err: any) {
+            new Notice(`Save failed: ${err?.message ?? err}`, 8000);
+            if (btn) { btn.disabled = false; btn.setText('Save to journal'); }
+        }
+    }
+}
+
+/* ──────────────────────────────────────────────────────────────────────── *
+ * AskOracleModal — pose a question, get a fresh I Ching cast, see the
+ * oracle's contemplative reflection. Suggestive, not directive.
+ * ──────────────────────────────────────────────────────────────────────── */
+
+class AskOracleModal extends Modal {
+    plugin: MoonPlugin;
+    editor: Editor;
+    private question: string;
+    private cast: HexagramCast | null = null;
+    private interpretation = '';
+    private isLoading = false;
+    private bodyEl: HTMLDivElement | null = null;
+
+    constructor(app: App, plugin: MoonPlugin, editor: Editor, initialQuestion: string) {
+        super(app);
+        this.plugin = plugin;
+        this.editor = editor;
+        this.question = initialQuestion;
+        this.modalEl.addClass('moon-ask-oracle-modal');
+    }
+
+    onOpen() {
+        const { contentEl } = this;
+        contentEl.empty();
+        contentEl.createEl('h2', { text: 'Ask the I Ching Oracle' });
+
+        /* ── Question (pre-filled from selection, editable) ── */
+        const qWrap = contentEl.createDiv({ cls: 'moon-ask-question-wrap' });
+        qWrap.createEl('label', { text: 'Question' });
+        const qInput = qWrap.createEl('textarea', {
+            cls: 'moon-ask-question',
+            attr: { rows: '3', placeholder: 'What sits at the heart of the moment?' },
+        }) as HTMLTextAreaElement;
+        qInput.value = this.question;
+        qInput.addEventListener('input', () => { this.question = qInput.value; });
+
+        /* ── Ask button ── */
+        const controls = contentEl.createDiv({ cls: 'moon-ask-controls' });
+        const askBtn = controls.createEl('button', { text: '🜨  Cast & ask', cls: 'mod-cta' });
+        askBtn.addEventListener('click', () => this.runAsk(askBtn));
+
+        this.bodyEl = contentEl.createDiv({ cls: 'moon-ask-body' });
+
+        /* ── Footer ── */
+        const footer = contentEl.createDiv({ cls: 'moon-ask-footer' });
+        const insertBtn = footer.createEl('button', { text: 'Insert into note', cls: 'moon-hex-btn' });
+        insertBtn.addEventListener('click', () => this.insertIntoNote());
+        const saveBtn = footer.createEl('button', { text: 'Save to journal', cls: 'moon-hex-btn' });
+        saveBtn.addEventListener('click', () => this.saveToJournal(saveBtn));
+        footer.createEl('button', { text: 'Close', cls: 'moon-hex-btn' }).addEventListener('click', () => this.close());
+
+        /* If we came in with a selection, auto-cast on open so the user
+         * doesn't have to click. They can still edit the question + recast. */
+        if (this.question.trim()) {
+            void this.runAsk(askBtn);
+        }
+    }
+
+    onClose() { this.contentEl.empty(); }
+
+    private async runAsk(btn: HTMLButtonElement) {
+        if (this.isLoading) return;
+        this.isLoading = true;
+        btn.disabled = true;
+        btn.setText('Casting…');
+        try {
+            const out: { cast?: HexagramCast } = {};
+            const body = await this.plugin.askOracle(this.question, { castOut: out });
+            this.cast = out.cast ?? null;
+            this.interpretation = body;
+            this.renderBody();
+            if (this.plugin.settings.oracle.autosaveCasts && this.cast) {
+                void this.saveToJournal(null).catch(() => { /* ignore */ });
+            }
+        } catch (err: any) {
+            new Notice(`Oracle failed: ${err?.message ?? err}`, 8000);
+            if (this.bodyEl) {
+                this.bodyEl.empty();
+                this.bodyEl.createEl('p', {
+                    cls: 'moon-ask-error',
+                    text: `Something went wrong: ${err?.message ?? err}`,
+                });
+            }
+        } finally {
+            btn.disabled = false;
+            btn.setText('🜨  Recast & ask again');
+            this.isLoading = false;
+        }
+    }
+
+    private renderBody() {
+        if (!this.bodyEl || !this.cast) return;
+        this.bodyEl.empty();
+
+        /* The cast */
+        const castWrap = this.bodyEl.createDiv({ cls: 'moon-ask-cast' });
+        castWrap.createEl('h3', { text: 'The cast' });
+        const primary = this.cast.primary;
+        const pLine = castWrap.createEl('p');
+        pLine.innerHTML = `<strong>Primary:</strong> ${primary.number} · ${primary.name} <em>(${primary.chinese})</em> — ${primary.upper} above ${primary.lower}`;
+        const judg = castWrap.createEl('p', { cls: 'moon-ask-judgment' });
+        judg.createEl('em', { text: primary.judgment });
+
+        /* Visual hexagram lines */
+        const linesEl = castWrap.createDiv({ cls: 'moon-ask-lines' });
+        for (let i = this.cast.lines.length - 1; i >= 0; i--) {
+            const line = this.cast.lines[i];
+            const row = linesEl.createDiv({ cls: 'moon-ask-line' });
+            const glyph = line.yin ? '⚋' : '⚊';
+            const mark = line.changing ? ' ●' : '';
+            row.setText(`${glyph}${mark}`);
+            if (line.changing) row.addClass('moon-ask-line-changing');
+        }
+
+        if (this.cast.changingLines.length) {
+            castWrap.createEl('p', {
+                cls: 'moon-ask-changing',
+                text: `Changing lines (bottom-up): ${this.cast.changingLines.join(', ')}`,
+            });
+        }
+
+        if (this.cast.relating) {
+            const rLine = castWrap.createEl('p');
+            rLine.innerHTML = `<strong>Relating:</strong> ${this.cast.relating.number} · ${this.cast.relating.name} <em>(${this.cast.relating.chinese})</em> — ${this.cast.relating.upper} above ${this.cast.relating.lower}`;
+        }
+
+        /* The interpretation */
+        const interpWrap = this.bodyEl.createDiv({ cls: 'moon-ask-interp' });
+        interpWrap.createEl('h3', { text: 'Reflection' });
+        const md = interpWrap.createDiv({ cls: 'moon-ask-md' });
+        md.setText(this.interpretation);
+    }
+
+    private composeMarkdown(): string {
+        if (!this.cast) return '';
+        const parts: string[] = [];
+        if (this.question.trim()) parts.push(`**Question:** ${this.question.trim()}`, '');
+        parts.push(formatCast(this.cast), '');
+        if (this.interpretation) parts.push('## Reflection', '', this.interpretation);
+        return parts.join('\n');
+    }
+
+    private insertIntoNote() {
+        if (!this.cast) { new Notice('Cast something first.'); return; }
+        this.editor.replaceSelection(this.composeMarkdown());
+        this.close();
+    }
+
+    private async saveToJournal(btn: HTMLButtonElement | null) {
+        if (!this.cast) { new Notice('Cast something first.'); return; }
+        const folder = this.plugin.settings.oracle.journalFolder;
+        if (!folder) { new Notice('Set an oracle journal folder in Oracle settings first.'); return; }
+        if (btn) { btn.disabled = true; btn.setText('Saving…'); }
+        try {
+            await saveMemoryRecord(this.app, folder, {
+                chart: 'oracle',
+                kind: 'ask-oracle',
+                timestamp: new Date().toISOString(),
+                question: this.question.trim() || undefined,
+                cast: {
+                    primary: this.cast.primary.number,
+                    relating: this.cast.relating?.number ?? null,
+                    changingLines: this.cast.changingLines,
+                },
+                body: this.composeMarkdown(),
             });
             if (btn) { new Notice('Saved to journal.'); btn.disabled = false; btn.setText('Save to journal'); }
         } catch (err: any) {

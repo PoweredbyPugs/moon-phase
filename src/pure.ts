@@ -5,7 +5,7 @@ import {
     ASPECTS, AspectName, ASPECT_SYMBOLS,
     DEFAULT_SETTINGS, MOON_PHASE_EMOJI, MoonPluginSettings,
     NatalTransit, PlanetName, PLANET_GLYPHS, PLANETS, SkyAspect,
-    GenerateChartBody,
+    EclipseEvent, GenerateChartBody, VocPeriod,
 } from './types';
 
 /* ── Server URL normalization ── */
@@ -49,6 +49,13 @@ export function migrateSettings(raw: any): MoonPluginSettings {
             oracle: {
                 ...DEFAULT_SETTINGS.oracle,
                 ...(raw.oracle || {}),
+            },
+            sidebar: {
+                ...DEFAULT_SETTINGS.sidebar,
+                ...(raw.sidebar || {}),
+                hiddenSections: Array.isArray(raw.sidebar?.hiddenSections)
+                    ? raw.sidebar.hiddenSections.slice()
+                    : [],
             },
         };
     }
@@ -304,4 +311,105 @@ export function formatSkyAspectLine(a: SkyAspect): string {
     const r1 = a.planet1Retrograde ? ' ℞' : '';
     const r2 = a.planet2Retrograde ? ' ℞' : '';
     return `${g1}${r1} ${a.aspectSymbol} ${g2}${r2}`;
+}
+
+/* ── Zodiac positions ── */
+
+export const SIGN_NAMES = [
+    'Aries', 'Taurus', 'Gemini', 'Cancer', 'Leo', 'Virgo',
+    'Libra', 'Scorpio', 'Sagittarius', 'Capricorn', 'Aquarius', 'Pisces',
+] as const;
+
+export const SIGN_GLYPHS: Record<string, string> = {
+    Aries: '♈', Taurus: '♉', Gemini: '♊', Cancer: '♋', Leo: '♌', Virgo: '♍',
+    Libra: '♎', Scorpio: '♏', Sagittarius: '♐', Capricorn: '♑', Aquarius: '♒', Pisces: '♓',
+};
+
+/* The text-presentation selector stops platforms from drawing zodiac signs as
+ * colour emoji, so they take the theme's text colour like the planet glyphs. */
+export function signGlyph(sign: string): string {
+    const g = SIGN_GLYPHS[sign];
+    return g ? g + '\uFE0E' : '';
+}
+
+/* "Sagittarius", "19.11" → 259.11. Null when the sign isn't recognised. */
+export function longitudeFromSign(sign: string, degreeInSign: string | number): number | null {
+    const idx = SIGN_NAMES.indexOf(sign as typeof SIGN_NAMES[number]);
+    const deg = typeof degreeInSign === 'number' ? degreeInSign : parseFloat(degreeInSign);
+    if (idx < 0 || !Number.isFinite(deg)) return null;
+    return idx * 30 + deg;
+}
+
+/* ── Event times ── */
+
+/* An ISO instant in the reader's own zone: "Sat, Dec 12, 11:05 AM". */
+export function formatLocalTime(iso: string, opts?: { locale?: string; timeZone?: string }): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(opts?.locale, {
+        weekday: 'short', month: 'short', day: 'numeric',
+        hour: 'numeric', minute: '2-digit',
+        timeZone: opts?.timeZone,
+    });
+}
+
+/* Prefer the exact instant shown in local time; otherwise the server's own
+ * wall-clock string, labelled with the zone that endpoint used to report in. */
+export function eventTimeLabel(
+    e: { utc?: string; date?: string },
+    legacyZone: string,
+    opts?: { locale?: string; timeZone?: string },
+): string {
+    if (e.utc) return formatLocalTime(e.utc, opts);
+    return e.date ? `${e.date} ${legacyZone}` : '';
+}
+
+/* "in 3h 20m" / "in 2d 4h" for a future instant; "" once it has passed. */
+export function timeUntil(targetMs: number, nowMs: number): string {
+    const mins = Math.round((targetMs - nowMs) / 60000);
+    if (!Number.isFinite(mins) || mins <= 0) return '';
+    if (mins < 60) return `in ${mins}m`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 48) return `in ${hours}h ${mins % 60}m`;
+    return `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+/* Where the Moon stands relative to the void-of-course periods the server
+ * returned. `unknown` when the server didn't send exact instants. */
+export type VocStatus =
+    | { state: 'void'; period: VocPeriod; endsMs: number }
+    | { state: 'next'; period: VocPeriod; startsMs: number }
+    | { state: 'none' }
+    | { state: 'unknown' };
+
+export function vocStatus(periods: VocPeriod[], nowMs: number): VocStatus {
+    if (periods.length === 0) return { state: 'none' };
+    if (periods.some(p => !p.startUtc || !p.endUtc)) return { state: 'unknown' };
+    const timed = periods
+        .map(p => ({ p, start: Date.parse(p.startUtc!), end: Date.parse(p.endUtc!) }))
+        .filter(x => Number.isFinite(x.start) && Number.isFinite(x.end))
+        .sort((a, b) => a.start - b.start);
+    const current = timed.find(x => x.start <= nowMs && nowMs < x.end);
+    if (current) return { state: 'void', period: current.p, endsMs: current.end };
+    const next = timed.find(x => x.start > nowMs);
+    if (next) return { state: 'next', period: next.p, startsMs: next.start };
+    return { state: 'none' };
+}
+
+/* Keep only events still ahead of `nowMs`, soonest first. Events without an
+ * exact instant can't be placed, so they are kept, after the timed ones. */
+export function upcomingEvents<T extends { utc?: string }>(events: T[], nowMs: number): T[] {
+    const timed = events
+        .filter(e => e.utc && Number.isFinite(Date.parse(e.utc)))
+        .filter(e => Date.parse(e.utc!) >= nowMs)
+        .sort((a, b) => Date.parse(a.utc!) - Date.parse(b.utc!));
+    const untimed = events.filter(e => !e.utc);
+    return [...timed, ...untimed];
+}
+
+/* Eclipse time for display: the exact instant in local time when the server
+ * sends one; otherwise its wall-clock time, which is US Eastern. */
+export function eclipseTimeLabel(e: EclipseEvent, opts?: { locale?: string; timeZone?: string }): string {
+    if (e.utc) return formatLocalTime(e.utc, opts);
+    return e.time ? `${e.date} ${e.time} ET` : e.date;
 }
